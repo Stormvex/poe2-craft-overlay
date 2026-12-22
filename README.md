@@ -19,6 +19,8 @@ Funktioniert wie PoE Overlay / Awakened PoE Trade: der Hotkey sendet `Ctrl+Alt+C
 
 ## Installation / Start
 
+Voraussetzung: **Node.js 18 oder neuer** (empfohlen 20 LTS). Mit älterem Node bricht Vite mit `crypto.getRandomValues is not a function` ab.
+
 ```bash
 npm install
 npm run dev      # Entwicklung (Overlay öffnet sofort)
