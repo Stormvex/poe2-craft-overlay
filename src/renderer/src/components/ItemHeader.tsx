@@ -3,8 +3,10 @@ import { statLabel } from '@shared/parser/statCatalog'
 import { fmtEx } from '../format'
 
 export function ItemHeader({ analysis }: { analysis: Analysis }): JSX.Element {
-  const { item, prices, currentValueExalted } = analysis
+  const { item, prices, currentValueExalted, potentialValueExalted, targetProfitExalted, verdict } = analysis
   const rarityClass = `rarity-${item.rarity.toLowerCase()}`
+  const upside = potentialValueExalted - currentValueExalted
+  const hasPotential = upside >= targetProfitExalted
   return (
     <section className={`item ${rarityClass}`}>
       <div className="item-title">
@@ -15,6 +17,9 @@ export function ItemHeader({ analysis }: { analysis: Analysis }): JSX.Element {
         <div className="item-value">
           <div className="muted">Wert jetzt (geschätzt)</div>
           <div className="value">{fmtEx(currentValueExalted, prices)}</div>
+          <div className="muted" title="Heuristischer Wert, wenn alle Affixe Top-Mods (T1) wären">
+            Potenzial: <span className={hasPotential ? 'good' : 'warn'}>{fmtEx(potentialValueExalted, prices)}</span>
+          </div>
         </div>
       </div>
       <div className="item-meta">
@@ -25,6 +30,7 @@ export function ItemHeader({ analysis }: { analysis: Analysis }): JSX.Element {
         {item.corrupted && <span className="bad">Korrumpiert</span>}
         {!item.advanced && item.rarity !== 'Normal' && <span className="warn" title="Ctrl+Alt+C im Spiel liefert Prefix/Suffix und Tier">ohne Tier-Infos</span>}
       </div>
+      {verdict && <div className="verdict">{verdict}</div>}
       {item.mods.length > 0 && (
         <ul className="mods">
           {item.mods.map((m, i) => (

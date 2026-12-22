@@ -70,9 +70,16 @@ export interface CraftPlan {
   goal: string
   steps: CraftStep[]
   totalCostExalted: number
-  /** Heuristic estimated resale value in Exalted Orbs */
+  /** Expected (probability-weighted) resale value in Exalted Orbs */
   estimatedValueExalted: number
+  /** Expected profit: estimatedValue − cost − current value */
   profitExalted: number
+  /** Resale value in Exalted if the craft hits its target */
+  successValueExalted: number
+  /** Probability (0..1) that the craft hits its target */
+  successChance: number
+  /** Profit if the craft hits its target */
+  profitOnSuccessExalted: number
   /** 0..1 confidence in the value estimation */
   confidence: number
   warnings: string[]
@@ -84,19 +91,27 @@ export interface Analysis {
   prices: PriceSnapshot
   /** Current heuristic value of the item as-is */
   currentValueExalted: number
+  /** Heuristic value if every affix were a top-tier desirable mod (ceiling for this base) */
+  potentialValueExalted: number
+  /** Profit target (in Exalted) the plans were filtered against */
+  targetProfitExalted: number
+  /** Why no high-value route exists (when plans only contain "sell") */
+  verdict?: string
 }
 
 export interface Settings {
   hotkey: string
   league: string | 'auto'
   overlayOpacity: number
-  /** Minimum profit (in Exalted) a plan needs to be recommended */
-  minProfitExalted: number
+  /** Minimum profit on success (in Divine Orbs) a route needs to be shown at all */
+  targetProfitDivine: number
+  /** @deprecated kept for old settings files */
+  minProfitExalted?: number
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   hotkey: 'CommandOrControl+E',
   league: 'auto',
   overlayOpacity: 0.96,
-  minProfitExalted: 1
+  targetProfitDivine: 1
 }

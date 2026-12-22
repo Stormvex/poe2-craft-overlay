@@ -1,448 +1,382 @@
-import type { Analysis, CraftPlan, CraftStep, ParsedItem, PriceSnapshot } from '../types'
+import type { Analysis, CraftPlan, CraftStep, ParsedItem, ParsedMod, PriceSnapshot } from '../types'
 import { statLabel } from '../parser/statCatalog'
 import {
   DESIRED_STATS,
   currentScore,
   currentValue,
+  expectedDesiredModScore,
   expectedRandomModScore,
   explicitMods,
+  isHighEndBase,
   modScore,
   openAffixes,
+  pDesired,
+  pHighTier,
+  potentialValue,
   preferredEssence,
   price,
   scoreToExalted,
   slotOf,
+  strongMods,
   weakestMod
 } from './valuation'
+
+/**
+ * High-value crafting planner.
+ *
+ * Every route is modelled as a gamble: a success value (what the item sells for when the craft hits
+ * its target), a success chance and a fail value. Plans whose profit-on-success is below the user's
+ * target (default: 1 Divine) are not shown at all – the tool is meant to find the handful of items
+ * that can become multi-divine, not to squeeze a few Exalted out of mediocre rares.
+ */
 
 interface Ctx {
   item: ParsedItem
   prices: PriceSnapshot
-  minProfit: number
+  /** Minimum profit on success in Exalted */
+  target: number
 }
+
+interface BuildOpts {
+  id: string
+  title: string
+  summary: string
+  goal: string
+  successScore?: number
+  successValue?: number
+  successChance: number
+  failScore?: number
+  failValue?: number
+  confidence: number
+  warnings?: string[]
+}
+
+type Side = 'prefix' | 'suffix' | 'any'
+type Cost = { currency: string; amount: number }
+
+const clamp01 = (v: number): number => Math.max(0, Math.min(1, v))
+const pct = (p: number): string => `${Math.round(p * 100)} %`
+const fmtMod = (text: string): string => text.split('\n')[0]
 
 class PlanBuilder {
   private steps: CraftStep[] = []
   constructor(private ctx: Ctx) {}
 
-  step(title: string, description: string, cost: { currency: string; amount: number }[] = [], note?: string): this {
+  get stepCount(): number {
+    return this.steps.length
+  }
+
+  step(title: string, description: string, cost: Cost[] = [], note?: string): this {
     const expectedExalted = cost.reduce((s, c) => s + c.amount * price(this.ctx.prices, c.currency), 0)
     this.steps.push({ index: this.steps.length + 1, title, description, cost, note, expectedExalted })
     return this
   }
 
-  build(opts: {
-    id: string
-    title: string
-    summary: string
-    goal: string
-    estimatedValueExalted: number
-    confidence: number
-    warnings?: string[]
-  }): CraftPlan {
+  build(opts: BuildOpts): CraftPlan {
+    const { item, prices } = this.ctx
+    const cur = currentValue(item, prices)
     const totalCostExalted = this.steps.reduce((s, st) => s + st.expectedExalted, 0)
+    const successValue = opts.successValue ?? scoreToExalted(opts.successScore ?? 0, item, prices)
+    const failValue = opts.failValue ?? (opts.failScore !== undefined ? scoreToExalted(opts.failScore, item, prices) : cur * 0.5)
+    const p = clamp01(opts.successChance)
+    const ev = p * successValue + (1 - p) * failValue
+    const warnings = [...(opts.warnings ?? [])]
+    const profitExalted = ev - totalCostExalted - cur
+    if (opts.id !== 'sell' && profitExalted < 0)
+      warnings.push('Erwartungswert negativ – reine Lotterie. Nur mit Budget spielen, das weg sein darf.')
     return {
-      ...opts,
+      id: opts.id,
+      title: opts.title,
+      summary: opts.summary,
+      goal: opts.goal,
       steps: this.steps,
       totalCostExalted,
-      profitExalted: opts.estimatedValueExalted - totalCostExalted - currentValue(this.ctx.item),
-      warnings: opts.warnings ?? []
+      estimatedValueExalted: ev,
+      profitExalted,
+      successValueExalted: successValue,
+      successChance: p,
+      profitOnSuccessExalted: successValue - totalCostExalted - cur,
+      confidence: opts.confidence,
+      warnings
     }
   }
+}
+
+// ---------------------------------------------------------------- helpers
+
+/** Repeat an attempt with per-try chance p until it hits, with a budget of ~2× the expected tries. */
+function loop(p: number, budgetFactor = 2): { tries: number; chance: number } {
+  const safeP = Math.max(0.01, Math.min(1, p))
+  const maxTries = Math.max(1, Math.ceil(budgetFactor / safeP))
+  const chance = 1 - Math.pow(1 - safeP, maxTries)
+  return { tries: chance / safeP, chance }
+}
+
+function sideOf(mod: ParsedMod): Side {
+  return mod.kind === 'prefix' || mod.kind === 'suffix' ? mod.kind : 'any'
+}
+
+function sideName(side: Side): string {
+  return side === 'prefix' ? 'Prefix' : side === 'suffix' ? 'Suffix' : 'Affix'
 }
 
 function goalText(item: ParsedItem): string {
   const slot = slotOf(item)
   const stats = DESIRED_STATS[slot].slice(0, 4).map(statLabel)
-  return stats.length ? stats.join(' + ') : 'Hochwertige Mods'
+  return stats.length ? `${stats.join(' + ')} – alles T1/T2` : 'Hochwertige Mods'
 }
 
-function fmtMod(text: string): string {
-  return text.split('\n')[0]
+function sideOmen(kind: 'exaltation' | 'erasure' | 'annulment', side: Side): string | undefined {
+  if (side === 'prefix') return `omen-of-sinistral-${kind}`
+  if (side === 'suffix') return `omen-of-dextral-${kind}`
+  return undefined
 }
 
-/** Expected score after adding n random explicit mods. */
-function scoreAfterRandomMods(item: ParsedItem, n: number, bonus = 0): number {
-  return currentScore(item) + n * expectedRandomModScore(item) + bonus
+function omenLabel(side: Side, kind: string): string {
+  return `Omen of ${side === 'prefix' ? 'Sinistral' : 'Dextral'} ${kind}`
 }
 
-export function buildPlans(item: ParsedItem, prices: PriceSnapshot, minProfit = 1): CraftPlan[] {
-  const ctx: Ctx = { item, prices, minProfit }
-  const plans: CraftPlan[] = []
+/** Probability that a fresh mod is desirable *and* at most T3 (good enough to keep on a high-end item). */
+function pKeeper(item: ParsedItem, side: Side): number {
+  return pDesired(item, side) * Math.min(0.75, pHighTier(item.itemLevel) * 2)
+}
 
-  if (item.mirrored) return [sellAsIs(ctx, 'Gespiegelte Items können nicht verändert werden.')]
-  if (item.corrupted) return [sellAsIs(ctx, 'Korrumpierte Items können nicht weiter gecraftet werden.')]
-  if (item.unidentified) return [identifyFirst(ctx)]
-  if (item.rarity === 'Unique') return [uniqueVaal(ctx)]
-  if (slotOf(item) === 'other' && item.rarity !== 'Normal') return [sellAsIs(ctx, 'Für diese Item-Klasse gibt es keine profitable Standardroute.')]
+const WHITTLE_CYCLE: Cost[] = [
+  { currency: 'omen-of-whittling', amount: 1 },
+  { currency: 'orb-of-annulment', amount: 1 },
+  { currency: 'exalted-orb', amount: 1 }
+]
 
+// ---------------------------------------------------------------- entry
+
+export function buildPlans(item: ParsedItem, prices: PriceSnapshot, targetProfitDivine = 1): CraftPlan[] {
+  return analyze(item, prices, targetProfitDivine).plans
+}
+
+export function analyze(item: ParsedItem, prices: PriceSnapshot, targetProfitDivine = 1): Analysis {
+  const div = prices.divineInExalted > 0 ? prices.divineInExalted : 150
+  const target = Math.max(0, targetProfitDivine) * div
+  const ctx: Ctx = { item, prices, target }
+  const cur = currentValue(item, prices)
+  const potential = potentialValue(item, prices)
+  const base = { item, prices, currentValueExalted: cur, potentialValueExalted: potential, targetProfitExalted: target }
+
+  if (item.mirrored) {
+    const verdict = 'Gespiegelte Items können nicht verändert werden.'
+    return { ...base, plans: [sellAsIs(ctx, verdict)], verdict }
+  }
+  if (item.corrupted) {
+    const verdict = 'Korrumpierte Items können nicht weiter gecraftet werden.'
+    return { ...base, plans: [sellAsIs(ctx, verdict)], verdict }
+  }
+  if (item.unidentified) return { ...base, plans: [identifyFirst(ctx)] }
+  if (item.rarity === 'Unique') return { ...base, plans: [uniqueAdvice(ctx)], verdict: 'Unique – Preis manuell prüfen.' }
+
+  let candidates: CraftPlan[] = []
   switch (item.rarity) {
     case 'Normal':
-      plans.push(normalEssenceRoute(ctx), normalAlchRoute(ctx), normalTransmuteRoute(ctx))
-      break
     case 'Magic':
-      plans.push(magicEssenceRoute(ctx), magicRegalRoute(ctx))
+      if (isHighEndBase(item)) candidates = essenceRoutes(ctx)
       break
     case 'Rare':
-      plans.push(...rareRoutes(ctx))
+      candidates = rareRoutes(ctx)
       break
-    default:
-      return [sellAsIs(ctx, 'Unbekannte Seltenheit.')]
+    default: {
+      const verdict = 'Unbekannte Seltenheit.'
+      return { ...base, plans: [sellAsIs(ctx, verdict)], verdict }
+    }
   }
 
-  plans.push(sellAsIs(ctx))
-  return plans
-    .filter((p) => p.steps.length > 0)
+  const qualified = candidates
+    .filter((p) => p.steps.length > 0 && p.successChance >= 0.01 && p.profitOnSuccessExalted >= target)
     .sort((a, b) => b.profitExalted - a.profitExalted)
-    .map((p) => {
-      if (p.id !== 'sell' && p.profitExalted < minProfit)
-        p.warnings.push(`Erwarteter Profit liegt unter deiner Mindestgrenze (${minProfit} Ex).`)
-      return p
-    })
+
+  const verdict = qualified.length ? undefined : explainNoRoute(ctx, candidates)
+  return { ...base, plans: [...qualified, sellAsIs(ctx, verdict)], verdict }
 }
 
-export function analyze(item: ParsedItem, prices: PriceSnapshot, minProfit = 1): Analysis {
-  return { item, prices, plans: buildPlans(item, prices, minProfit), currentValueExalted: currentValue(item) }
+function explainNoRoute(ctx: Ctx, candidates: CraftPlan[]): string {
+  const { item, prices, target } = ctx
+  const div = prices.divineInExalted || 150
+  const targetTxt = `${(target / div).toFixed(1)} div`
+  if (slotOf(item) === 'other') return 'Für diese Item-Klasse gibt es keine Multi-Divine-Craftroute.'
+  if (!isHighEndBase(item))
+    return `Base nicht high-end (ilvl ${item.itemLevel}, ${item.baseType}). Für ≥ ${targetTxt} Profit brauchst du ilvl 79+ und Expert-Bases (Schmuck: ilvl 79+).`
+  if (item.rarity === 'Rare' && !item.advanced)
+    return 'Ohne Tier-Infos keine seriöse Bewertung – im Spiel Ctrl+Alt+C nutzen (Advanced-Beschreibung) und erneut prüfen.'
+  if (item.rarity === 'Rare' && strongMods(item).length < 2)
+    return `Zu wenige T1/T2-Mods als Fundament (${strongMods(item).length}). Jede Route wäre hier eine Lotterie weit unter ${targetTxt} Erwartung.`
+  if (item.rarity === 'Magic' && candidates.length === 0)
+    return 'Die vorhandenen magischen Mods sind nicht verkaufsrelevant – lieber eine frische Base nehmen.'
+  if (potentialValue(item, prices) - currentValue(item, prices) < target)
+    return `Selbst perfekt gecraftet läge der Zugewinn unter deinem Ziel von ${targetTxt}.`
+  if (candidates.length) return `Alle Routen bleiben bei Erfolg unter ${targetTxt} Profit – Kosten (Omens/Essenzen) fressen den Zugewinn.`
+  return `Keine Route erreicht dein Ziel von ${targetTxt}.`
 }
 
-// ---------------------------------------------------------------- routes
+// ---------------------------------------------------------------- generic plans
 
 function sellAsIs(ctx: Ctx, reason?: string): CraftPlan {
-  const value = currentValue(ctx.item)
+  const value = currentValue(ctx.item, ctx.prices)
   return new PlanBuilder(ctx)
-    .step('Unverändert verkaufen', reason ?? 'Das Item ist im aktuellen Zustand am meisten wert – auf dem Trade-Markt listen.')
+    .step('Nicht craften', reason ?? 'Kein Craft mit ausreichendem Upside. Item verkaufen oder als Base für Rekombination aufheben.')
     .build({
       id: 'sell',
-      title: 'Nicht craften – verkaufen',
-      summary: reason ?? 'Kein Craft mit positivem Erwartungswert gefunden.',
-      goal: 'Aktuellen Zustand behalten',
-      estimatedValueExalted: value,
+      title: 'Nicht craften – verkaufen / liegen lassen',
+      summary: reason ?? 'Kein Weg zu deinem Zielprofit.',
+      goal: 'Zeit und Currency für bessere Bases sparen',
+      successValue: value,
+      failValue: value,
+      successChance: 1,
       confidence: 0.5
     })
 }
 
 function identifyFirst(ctx: Ctx): CraftPlan {
   return new PlanBuilder(ctx)
-    .step('Identifizieren', 'Item beim Hooded One identifizieren, danach erneut Ctrl+E drücken.')
+    .step('Identifizieren', 'Item beim Hooded One identifizieren, danach erneut den Hotkey drücken.')
     .build({
       id: 'identify',
       title: 'Zuerst identifizieren',
       summary: 'Ohne Mods ist keine Bewertung möglich.',
       goal: '–',
-      estimatedValueExalted: 0,
+      successValue: 0,
+      failValue: 0,
+      successChance: 1,
       confidence: 0
     })
 }
 
-function uniqueVaal(ctx: Ctx): CraftPlan {
-  const b = new PlanBuilder(ctx)
-  b.step(
-    'Preis prüfen',
-    'Unique-Preise variieren stark. Prüfe den Trade-Preis des Uniques in der aktuellen Liga, bevor du korrumpierst.'
-  )
-  b.step(
-    'Optional: Vaal Orb',
-    'Nur wenn das Unique billig ist: Vaal Orb für Chance auf verbesserte Implicits/Sockel. 25 % Chance auf Verschlechterung.',
-    [{ currency: 'vaal-orb', amount: 1 }],
-    'Teure Uniques niemals ohne Omen of Corruption vaalen.'
-  )
-  return b.build({
-    id: 'unique-vaal',
-    title: 'Unique: Verkaufen oder Vaal-Gamble',
-    summary: 'Uniques lassen sich nur durch Korruption verändern.',
-    goal: 'Besseres Implicit / Sockel',
-    estimatedValueExalted: 0,
-    confidence: 0.2,
-    warnings: ['Unique-Preisdaten werden nicht geladen – Wert manuell prüfen.']
-  })
+function uniqueAdvice(ctx: Ctx): CraftPlan {
+  return new PlanBuilder(ctx)
+    .step('Preis prüfen', 'Unique-Preise variieren stark – Trade-Preis in der aktuellen Liga prüfen.')
+    .step(
+      'Nur bei teuren Uniques: Omen of Corruption + Vaal Orb',
+      'Verhindert das Verschlechtern beim Korrumpieren; Chance auf verbesserte Implicits/Sockel, die bei Top-Uniques mehrere Divine Aufpreis bringen.',
+      [
+        { currency: 'omen-of-corruption', amount: 1 },
+        { currency: 'vaal-orb', amount: 1 }
+      ]
+    )
+    .build({
+      id: 'unique-vaal',
+      title: 'Unique: Verkaufen oder geschützt korrumpieren',
+      summary: 'Uniques lassen sich nur durch Korruption verändern.',
+      goal: 'Besseres Implicit / Sockel',
+      successValue: 0,
+      failValue: 0,
+      successChance: 0.25,
+      confidence: 0.2,
+      warnings: ['Unique-Preisdaten werden nicht geladen – Wert manuell prüfen.']
+    })
 }
 
-function normalTransmuteRoute(ctx: Ctx): CraftPlan {
-  const { item } = ctx
-  const b = new PlanBuilder(ctx)
-  b.step('Orb of Transmutation', 'Macht das Item magisch mit 1 zufälligem Mod.', [{ currency: 'orb-of-transmutation', amount: 1 }])
-  b.step(
-    'Orb of Augmentation',
-    'Fügt den 2. Mod hinzu. Prüfen: Sind beide Mods brauchbar (siehe Ziel)? Wenn nicht → neues Base-Item, es gibt kein Scouring in PoE2.',
-    [{ currency: 'orb-of-augmentation', amount: 1 }],
-    'Erwartet ca. 3 Versuche (neue Base + Transmute/Aug), bis 2 passende Mods liegen.'
-  )
-  b.step('Regal Orb', 'Macht das Item selten und fügt den 3. Mod hinzu.', [{ currency: 'regal-orb', amount: 1 }])
-  b.step('3× Exalted Orb', 'Füllt die restlichen 3 Affixe mit zufälligen Mods.', [{ currency: 'exalted-orb', amount: 3 }])
-  b.step(
-    'Bewerten & verkaufen',
-    'Erneut Ctrl+E drücken – das Tool bewertet das fertige Item. Mit 4+ guten Mods: listen; sonst Chaos-/Annul-Route prüfen.'
-  )
-  const value = scoreToExalted(scoreAfterRandomMods(item, 6), item) * 0.9
-  return b.build({
-    id: 'normal-transmute',
-    title: 'Klassisch: Transmute → Aug → Regal → Exalt',
-    summary: 'Günstigste Route, aber vollständig zufällig.',
-    goal: goalText(item),
-    estimatedValueExalted: value,
-    confidence: 0.35,
-    warnings: ['Hohe Varianz: Realistisch landet nur ein Teil der Items über dem Durchschnitt.']
-  })
-}
+// ---------------------------------------------------------------- Normal / Magic → Essence
 
-function normalAlchRoute(ctx: Ctx): CraftPlan {
-  const { item } = ctx
-  const b = new PlanBuilder(ctx)
-  b.step('Orb of Alchemy', 'Normal → Selten mit 4 zufälligen Mods.', [{ currency: 'orb-of-alchemy', amount: 1 }])
-  b.step(
-    'Prüfen',
-    'Mindestens 3 der 4 Mods sollten zum Ziel passen. Sonst: Item verwerfen oder Chaos Orb für schlechtesten Mod.',
-    [],
-    'Erwartet ca. 2 Bases pro brauchbarem Ergebnis.'
-  )
-  b.step('2× Exalted Orb', 'Restliche 2 Affixe füllen.', [{ currency: 'exalted-orb', amount: 2 }])
-  b.step('Bewerten & verkaufen', 'Fertiges Item erneut mit Ctrl+E prüfen und listen.')
-  const value = scoreToExalted(scoreAfterRandomMods(item, 6), item) * 0.95
-  return b.build({
-    id: 'normal-alch',
-    title: 'Schnell: Alchemy → 2× Exalt',
-    summary: 'Wenig Klicks, gut für Masse (z. B. viele Bases vom Mapping).',
-    goal: goalText(item),
-    estimatedValueExalted: value,
-    confidence: 0.35
-  })
-}
-
-function normalEssenceRoute(ctx: Ctx): CraftPlan {
-  const { item } = ctx
-  const ess = preferredEssence(item)
-  const b = new PlanBuilder(ctx)
-  b.step('Orb of Transmutation', 'Item magisch machen.', [{ currency: 'orb-of-transmutation', amount: 1 }])
-  b.step('Orb of Augmentation', '2. Mod hinzufügen.', [{ currency: 'orb-of-augmentation', amount: 1 }])
-  b.step(
-    `Essenz: ${ess.label}`,
-    `Greater Essence auf das magische Item anwenden → wird selten und erhält garantiert einen hohen ${ess.label}-Mod.`,
-    [{ currency: ess.id, amount: 1 }],
-    'Essenzen wirken in PoE2 auf magische Items (Magic → Rare).'
-  )
-  b.step('3× Exalted Orb', 'Restliche Affixe füllen. Bei nur einem offenen Prefix/Suffix ggf. Omen of Sinistral/Dextral Exaltation nutzen.', [
-    { currency: 'exalted-orb', amount: 3 }
-  ])
-  b.step('Bewerten & verkaufen', 'Fertiges Item erneut mit Ctrl+E prüfen und listen.')
-  const guaranteed = (modScoreForStat(ess.stat, item) ?? 6) * 0.8
-  const value = scoreToExalted(scoreAfterRandomMods(item, 5, guaranteed), item)
-  return b.build({
-    id: 'normal-essence',
-    title: `Essenz-Craft (${ess.label} garantiert)`,
-    summary: 'Ein Schlüssel-Mod ist garantiert, der Rest zufällig – beste Quote für verkaufbare Items.',
-    goal: goalText(item),
-    estimatedValueExalted: value,
-    confidence: 0.45
-  })
-}
-
-function magicRegalRoute(ctx: Ctx): CraftPlan {
-  const { item } = ctx
-  const mods = explicitMods(item)
-  const b = new PlanBuilder(ctx)
-  if (mods.length < 2) b.step('Orb of Augmentation', '2. Mod hinzufügen.', [{ currency: 'orb-of-augmentation', amount: 1 }])
-  b.step('Regal Orb', 'Selten machen (+1 Mod).', [{ currency: 'regal-orb', amount: 1 }])
-  b.step('3× Exalted Orb', 'Restliche Affixe füllen.', [{ currency: 'exalted-orb', amount: 3 }])
-  b.step('Bewerten & verkaufen', 'Fertiges Item erneut mit Ctrl+E prüfen.')
-  const add = 6 - mods.length
-  const value = scoreToExalted(scoreAfterRandomMods(item, add), item) * 0.9
-  return b.build({
-    id: 'magic-regal',
-    title: 'Regal → Exalt',
-    summary: 'Standardweg vom magischen zum seltenen Item.',
-    goal: goalText(item),
-    estimatedValueExalted: value,
-    confidence: 0.35
-  })
-}
-
-function magicEssenceRoute(ctx: Ctx): CraftPlan {
-  const { item } = ctx
-  const ess = preferredEssence(item)
-  const mods = explicitMods(item)
-  const b = new PlanBuilder(ctx)
-  if (mods.length < 2) b.step('Orb of Augmentation', '2. Mod hinzufügen.', [{ currency: 'orb-of-augmentation', amount: 1 }])
-  b.step(`Essenz: ${ess.label}`, `Greater Essence anwenden → selten + garantierter ${ess.label}-Mod.`, [{ currency: ess.id, amount: 1 }])
-  b.step('3× Exalted Orb', 'Restliche Affixe füllen.', [{ currency: 'exalted-orb', amount: 3 }])
-  b.step('Bewerten & verkaufen', 'Fertiges Item erneut mit Ctrl+E prüfen.')
-  const guaranteed = (modScoreForStat(ess.stat, item) ?? 6) * 0.8
-  const value = scoreToExalted(scoreAfterRandomMods(item, 5 - mods.length, guaranteed), item)
-  return b.build({
-    id: 'magic-essence',
-    title: `Essenz-Craft (${ess.label} garantiert)`,
-    summary: 'Nutzt die vorhandenen Mods und garantiert einen Schlüssel-Mod.',
-    goal: goalText(item),
-    estimatedValueExalted: value,
-    confidence: 0.45
-  })
-}
-
-function rareRoutes(ctx: Ctx): CraftPlan[] {
+function essenceRoutes(ctx: Ctx): CraftPlan[] {
   const { item, prices } = ctx
   const slot = slotOf(item)
-  const open = openAffixes(item)
   const mods = explicitMods(item)
+  const ess = preferredEssence(item)
+  const potential = potentialValue(item, prices)
+
+  // A magic item whose existing mods are not sellable is a bad start – no route.
+  if (item.rarity === 'Magic' && mods.some((m) => !DESIRED_STATS[slot].includes(m.stat))) return []
+
+  const perfectPrice = ess.perfectId ? price(prices, ess.perfectId) : 0
+  const usePerfect = perfectPrice > 0 && perfectPrice < potential * 0.2
+  const essId = usePerfect && ess.perfectId ? ess.perfectId : ess.id
+  const essLabel = `${usePerfect ? 'Perfect' : 'Greater'} Essence: ${ess.label}`
+  const essScore = modScore({ text: '', kind: 'prefix', tags: [], stat: ess.stat, fractured: false, tier: 1 }, slot) * (usePerfect ? 1 : 0.75)
+
+  const pAny = pDesired(item, 'any')
+  const pBoth = Math.pow(pAny, 2)
+  const openAfter = 3
+  const pAll = Math.pow(pAny, openAfter)
+
+  // Shared opening steps (base roll / aug + essence) and the score reached before the slams.
+  const opening = (b: PlanBuilder): number => {
+    let score: number
+    if (item.rarity === 'Normal') {
+      const tries = 1 / pBoth
+      b.step(
+        'Base rollen: Transmute + Augmentation',
+        `Orb of Transmutation, dann Orb of Augmentation. Beide Mods müssen zur Zielliste gehören (${goalText(item)}) – sonst neue Base, es gibt kein Scouring.`,
+        [
+          { currency: 'orb-of-transmutation', amount: tries },
+          { currency: 'orb-of-augmentation', amount: tries }
+        ],
+        `Chance pro Base ≈ ${pct(pBoth)} → im Schnitt ${tries.toFixed(0)} Bases. Bases vom Mapping sammeln statt kaufen.`
+      )
+      score = 2 * expectedDesiredModScore(item, 0.6)
+    } else {
+      score = mods.reduce((s, m) => s + modScore(m, slot), 0)
+      if (mods.length < 2) {
+        b.step('Orb of Augmentation', 'Zweiten Mod hinzufügen – muss zur Zielliste gehören, sonst Item verwerfen.', [{ currency: 'orb-of-augmentation', amount: 1 / pAny }], `Chance ≈ ${pct(pAny)}.`)
+        score += expectedDesiredModScore(item, 0.6)
+      }
+    }
+    b.step(
+      essLabel,
+      `Essenz auf das magische Item: wird selten und erhält garantiert ${usePerfect ? 'einen T1' : 'einen hohen'} ${ess.label}-Mod.`,
+      [{ currency: essId, amount: 1 }],
+      usePerfect ? 'Perfect Essence lohnt hier, weil der garantierte T1-Mod einen großen Teil des Zielwerts ausmacht.' : undefined
+    )
+    return score + essScore
+  }
+
   const routes: CraftPlan[] = []
-  const weakest = weakestMod(item)
-  const weakestScore = weakest ? modScore(weakest, slot) : 0
-  const goodMods = mods.filter((m) => modScore(m, slot) >= 3.5)
+  const prefix = item.rarity === 'Normal' ? 'normal' : 'magic'
 
-  // 1) Open affixes → Exalt (with omens when only one side is open)
-  if (open.total > 0) {
+  // Variant A: pure slams with stop rule
+  {
     const b = new PlanBuilder(ctx)
-    const useOmen = open.known && (open.prefixes === 0 || open.suffixes === 0) && open.total >= 1
-    const randomCount = open.total
-    if (useOmen) {
-      const omen = open.prefixes === 0 ? 'omen-of-dextral-exaltation' : 'omen-of-sinistral-exaltation'
-      const side = open.prefixes === 0 ? 'Suffix' : 'Prefix'
-      b.step(
-        `Omen + Exalted Orb (${side})`,
-        `Omen aktivieren, dann Exalted Orb: fügt garantiert einen ${side} hinzu (die andere Seite ist voll – hier schützt das Omen nur vor Fehlklicks, Mods bleiben zufällig).`,
-        [
-          { currency: omen, amount: 1 },
-          { currency: 'exalted-orb', amount: 1 }
-        ],
-        price(prices, omen) > 5 * scoreToExalted(currentScore(item), item)
-          ? 'Omen ist relativ zum Item teuer – ohne Omen exalten.'
-          : undefined
-      )
-      if (randomCount > 1) b.step(`${randomCount - 1}× Exalted Orb`, 'Übrige offene Affixe füllen.', [{ currency: 'exalted-orb', amount: randomCount - 1 }])
-    } else {
-      b.step(`${randomCount}× Exalted Orb`, `Füllt die ${randomCount} offenen Affixe mit zufälligen Mods.`, [
-        { currency: 'exalted-orb', amount: randomCount }
-      ])
-    }
-    if (open.total >= 2 && price(prices, 'omen-of-greater-exaltation') < 3)
-      b.step('Alternative: Omen of Greater Exaltation', 'Fügt 2 Mods mit einem Exalted Orb hinzu – lohnt, wenn das Omen günstiger als 1 Ex ist.', [])
-    b.step('Bewerten & verkaufen', 'Fertiges Item erneut mit Ctrl+E prüfen und listen.')
-    const value = scoreToExalted(scoreAfterRandomMods(item, open.total), item)
-    routes.push(
-      b.build({
-        id: 'rare-exalt',
-        title: `${open.total} offene Affixe exalten`,
-        summary: `Offen: ${open.prefixes} Prefix, ${open.suffixes} Suffix${open.known ? '' : ' (geschätzt – Ctrl+Alt+C für exakte Infos)'}.`,
-        goal: goalText(item),
-        estimatedValueExalted: value,
-        confidence: open.known ? 0.5 : 0.3
-      })
-    )
-  }
-
-  // 2) Full item with one weak mod → Chaos / Whittling / Annul
-  if (open.total === 0 && weakest && weakestScore < 2.5 && goodMods.length >= 3) {
-    const b = new PlanBuilder(ctx)
-    const removalChance = 1 / mods.length
-    const whittlingPrice = price(prices, 'omen-of-whittling')
-    const eraseOmen = weakest.kind === 'prefix' ? 'omen-of-sinistral-erasure' : weakest.kind === 'suffix' ? 'omen-of-dextral-erasure' : undefined
-    const side = weakest.kind === 'prefix' ? item.prefixes : item.suffixes
-    const sideChance = side.length > 0 ? 1 / side.length : removalChance
-
-    const lowTierIsLowest = weakest.tier !== undefined && mods.every((m) => m === weakest || (m.tier ?? 1) <= weakest.tier!)
-    if (lowTierIsLowest && whittlingPrice < currentValue(item) * 2) {
-      b.step(
-        'Omen of Whittling + Orb of Annulment',
-        `Entfernt den Mod mit dem niedrigsten Level – hier „${fmtMod(weakest.text)}“ (Tier ${weakest.tier}).`,
-        [
-          { currency: 'omen-of-whittling', amount: 1 },
-          { currency: 'orb-of-annulment', amount: 1 }
-        ],
-        'Deterministisch, solange kein anderer Mod ein gleich niedriges Level hat.'
-      )
-      b.step('Exalted Orb', 'Freien Platz neu füllen (ggf. mit Sinistral/Dextral-Omen auf der richtigen Seite).', [{ currency: 'exalted-orb', amount: 1 }])
-    } else if (eraseOmen && price(prices, eraseOmen) < currentValue(item)) {
-      b.step(
-        `${eraseOmen === 'omen-of-sinistral-erasure' ? 'Omen of Sinistral Erasure' : 'Omen of Dextral Erasure'} + Chaos Orb`,
-        `Chaos Orb entfernt nur einen ${weakest.kind === 'prefix' ? 'Prefix' : 'Suffix'} (${Math.round(sideChance * 100)} % Chance auf „${fmtMod(weakest.text)}“) und fügt einen neuen Mod hinzu.`,
-        [
-          { currency: eraseOmen, amount: 1 / sideChance },
-          { currency: 'chaos-orb', amount: 1 / sideChance }
-        ],
-        `Erwartet ${(1 / sideChance).toFixed(1)} Versuche. Stoppen, sobald der schwache Mod weg ist.`
-      )
-    } else {
-      b.step(
-        'Chaos Orb',
-        `Entfernt einen zufälligen Mod (${Math.round(removalChance * 100)} % Chance auf „${fmtMod(weakest.text)}“) und fügt einen neuen hinzu.`,
-        [{ currency: 'chaos-orb', amount: 1 }],
-        'Riskant: Kann auch einen guten Mod treffen. Nur 1–2 Versuche, danach verkaufen.'
-      )
-    }
-    b.step('Bewerten & verkaufen', 'Erneut Ctrl+E – wenn der neue Mod passt, listen.')
-    const scoreWithout = currentScore(item) - weakestScore + expectedRandomModScore(item)
-    const value = scoreToExalted(scoreWithout, item) * (lowTierIsLowest ? 0.95 : 0.7)
-    routes.push(
-      b.build({
-        id: 'rare-fix',
-        title: `Schwachen Mod ersetzen: „${fmtMod(weakest.text)}“`,
-        summary: 'Das Item hat gute Mods, aber ein Affix zieht den Wert runter.',
-        goal: goalText(item),
-        estimatedValueExalted: value,
-        confidence: 0.4
-      })
-    )
-  }
-
-  // 3) Strong T1 mod + rest mediocre → Fracture and rebuild
-  const t1 = mods.find((m) => m.tier === 1 && modScore(m, slot) >= 7 && !m.fractured)
-  if (t1 && mods.length >= 4 && goodMods.length <= 2 && price(prices, 'fracturing-orb') < 80) {
-    const b = new PlanBuilder(ctx)
-    const chance = 1 / mods.length
+    const score = opening(b)
     b.step(
-      'Fracturing Orb',
-      `Fixiert einen zufälligen Mod dauerhaft – Ziel: „${fmtMod(t1.text)}“ (${Math.round(chance * 100)} % Chance).`,
-      [{ currency: 'fracturing-orb', amount: 1 }],
-      'Nur ausführen, wenn du das Risiko eines falschen Fractures akzeptierst.'
+      `${openAfter}× Exalted Orb (Stopp-Regel!)`,
+      'Nach jedem Slam Hotkey drücken. Sobald ein Mod nicht zur Zielliste gehört: aufhören, Item als Zwischenstufe verkaufen oder die Whittling-Variante prüfen.',
+      [{ currency: 'exalted-orb', amount: openAfter }],
+      `Chance, dass alle ${openAfter} Slams passen ≈ ${pct(pAll)}.`
     )
-    b.step('Chaos Orbs', 'Schwache Mods nach und nach durch Chaos Orbs ersetzen; der fracturierte Mod bleibt erhalten.', [{ currency: 'chaos-orb', amount: 4 }])
-    b.step('Bewerten & verkaufen', 'Fertiges Item erneut mit Ctrl+E prüfen.')
-    const value = scoreToExalted(modScore(t1, slot) + 5 * expectedRandomModScore(item) * 1.2, item) * chance + currentValue(item) * (1 - chance)
     routes.push(
       b.build({
-        id: 'rare-fracture',
-        title: `Fracture „${fmtMod(t1.text)}“ und neu aufbauen`,
-        summary: 'Ein Top-Mod, der Rest ist schwach: fixieren und umbauen.',
+        id: `${prefix}-essence`,
+        title: `Essenz-Craft (${ess.label} garantiert) + Exalt-Slams`,
+        summary: 'Schlüssel-Mod garantiert, Rest Lotterie – günstig, aber selten das Top-Ergebnis.',
         goal: goalText(item),
-        estimatedValueExalted: value,
-        confidence: 0.3
+        successScore: (score + openAfter * expectedDesiredModScore(item, 0.6)) * 1.1,
+        successChance: pAll,
+        failScore: score + openAfter * expectedRandomModScore(item),
+        confidence: 0.35
       })
     )
   }
 
-  // 4) Good mods but low rolls → Divine
-  const highTier = mods.filter((m) => (m.tier ?? 9) <= 2).length
-  if (open.total === 0 && highTier >= 4 && price(prices, 'divine-orb') < currentValue(item) * 0.5) {
+  // Variant B: fix bad slams with the Whittling loop (expensive but converges)
+  const expectedBad = openAfter * (1 - pAny)
+  const fix = loop(pKeeper(item, 'any'))
+  const cycleCost = WHITTLE_CYCLE.reduce((s, c) => s + c.amount * price(prices, c.currency), 0)
+  if (cycleCost > 0 && cycleCost * fix.tries * expectedBad < potential) {
     const b = new PlanBuilder(ctx)
-    b.step('Divine Orb', 'Würfelt alle Mod-Werte innerhalb ihrer Tiers neu. Lohnt nur bei niedrigen Rolls auf hohen Tiers.', [{ currency: 'divine-orb', amount: 1 }])
-    b.step('Bewerten & verkaufen', 'Erneut Ctrl+E – bei guten Rolls listen.')
-    routes.push(
-      b.build({
-        id: 'rare-divine',
-        title: 'Werte mit Divine Orb optimieren',
-        summary: `${highTier} Mods mit Tier ≤ 2 – Rolls maximieren.`,
-        goal: 'Bessere Rolls',
-        estimatedValueExalted: currentValue(item) * 1.25,
-        confidence: 0.3
-      })
-    )
-  }
-
-  // 5) Finished item → optional Vaal gamble
-  if (open.total === 0 && goodMods.length >= 5) {
-    const b = new PlanBuilder(ctx)
+    const score = opening(b)
+    b.step(`${openAfter}× Exalted Orb`, 'Alle offenen Affixe füllen – schlechte Mods sind okay, sie werden im nächsten Schritt ersetzt.', [{ currency: 'exalted-orb', amount: openAfter }])
     b.step(
-      'Optional: Vaal Orb',
-      'Gamble auf ein besseres Implicit/zusätzlichen Sockel. Das Item kann auch unverändert bleiben oder gebrickt werden.',
-      [{ currency: 'vaal-orb', amount: 1 }],
-      'Nur für Items, die du nicht selbst tragen willst, oder mit Omen of Corruption (kein Downgrade).'
+      'Whittling-Loop für jeden schlechten Mod',
+      'Omen of Whittling + Orb of Annulment entfernt den Mod mit dem niedrigsten Level (= dein schlechter Slam), dann Exalted Orb neu slammen. Wiederholen, bis der Slot einen passenden T1–T3-Mod hat.',
+      WHITTLE_CYCLE.map((c) => ({ ...c, amount: c.amount * fix.tries * expectedBad })),
+      `Erwartet ${expectedBad.toFixed(1)} schlechte Slams × ${fix.tries.toFixed(1)} Zyklen. Whittling trifft immer den Mod mit dem niedrigsten Level – wenn ein guter Mod niedriger liegt als der schlechte: stoppen.`
     )
     routes.push(
       b.build({
-        id: 'rare-vaal',
-        title: 'Fertig – optional korrumpieren',
-        summary: 'Alle Affixe sind gut besetzt.',
-        goal: 'Verkaufen oder Vaal-Gamble',
-        estimatedValueExalted: currentValue(item) * 1.05,
-        confidence: 0.3
+        id: `${prefix}-essence-whittle`,
+        title: 'Essenz-Craft + Whittling-Loop (deterministischer)',
+        summary: 'Schlechte Slams werden systematisch ersetzt – teurer, aber hohe Fertigstellungsquote.',
+        goal: goalText(item),
+        successScore: (score + openAfter * expectedDesiredModScore(item, 0.7)) * 1.1,
+        successChance: Math.pow(fix.chance, Math.max(1, expectedBad)),
+        failScore: score + openAfter * expectedDesiredModScore(item, 0.45),
+        confidence: 0.35,
+        warnings: ['Whittling-Preise schwanken stark – vor dem Start aktuelle Omen-Preise prüfen.']
       })
     )
   }
@@ -450,8 +384,264 @@ function rareRoutes(ctx: Ctx): CraftPlan[] {
   return routes
 }
 
-function modScoreForStat(stat: string, item: ParsedItem): number | undefined {
+// ---------------------------------------------------------------- Rare
+
+function rareRoutes(ctx: Ctx): CraftPlan[] {
+  const { item, prices, target } = ctx
+  if (!item.advanced) return [] // without tiers we cannot tell strong from weak – verdict explains
+
   const slot = slotOf(item)
-  const fake = { text: '', kind: 'prefix' as const, tags: [], stat, fractured: false, tier: 1 }
-  return modScore(fake, slot)
+  const open = openAffixes(item)
+  const mods = explicitMods(item)
+  const strong = strongMods(item)
+  const weak = mods.filter((m) => !strong.includes(m))
+  const routes: CraftPlan[] = []
+  const cur = currentValue(item, prices)
+  const baseScore = currentScore(item)
+  const strongScore = strong.reduce((s, m) => s + modScore(m, slot), 0)
+
+  // 1) Open affixes → slam (also as Perfect Exalted variant when the upside justifies it)
+  if (open.total > 0 && strong.length >= 1) {
+    const sides: { side: Side; n: number }[] = open.known
+      ? [
+          { side: 'prefix' as Side, n: open.prefixes },
+          { side: 'suffix' as Side, n: open.suffixes }
+        ].filter((s) => s.n > 0)
+      : [{ side: 'any' as Side, n: open.total }]
+
+    for (const perfect of [false, true]) {
+      const orb = perfect ? 'perfect-exalted-orb' : 'exalted-orb'
+      if (perfect && price(prices, orb) <= 0) continue
+      const b = new PlanBuilder(ctx)
+      const orbLabel = `${perfect ? 'Perfect ' : ''}Exalted Orb`
+      let p = 1
+      let score = baseScore
+      let fail = baseScore
+      const tierMult = perfect ? 0.9 : 0.6
+
+      // Both sides open: force the side with the better pool first via Sinistral/Dextral omen.
+      if (sides.length === 2) {
+        const best = [...sides].sort((a, b2) => pDesired(item, b2.side) - pDesired(item, a.side))[0]
+        const omen = sideOmen('exaltation', best.side)
+        if (omen && price(prices, omen) > 0 && price(prices, omen) < target * 0.15)
+          b.step(
+            `${omenLabel(best.side, 'Exaltation')} + ${orbLabel}`,
+            `Erzwingt einen ${sideName(best.side)} – dort ist der Pool an passenden Mods besser (${pct(pDesired(item, best.side))} statt ${pct(pDesired(item, 'any'))}).`,
+            [
+              { currency: omen, amount: 1 },
+              { currency: orb, amount: 1 }
+            ]
+          )
+      }
+      for (const s of sides) {
+        p *= Math.pow(pDesired(item, s.side), s.n)
+        score += s.n * expectedDesiredModScore(item, tierMult)
+        fail += s.n * expectedRandomModScore(item)
+      }
+      const remaining = open.total - b.stepCount
+      if (remaining > 0)
+        b.step(
+          `${remaining}× ${orbLabel} (Stopp-Regel!)`,
+          `Nach jedem Slam Hotkey drücken. Passt der neue Mod nicht zur Zielliste, sofort aufhören – weitere Currency wäre verbrannt.${
+            perfect ? ' Perfect Exalted garantiert hohe Tiers, du spielst nur noch um die richtige Mod-Gruppe.' : ''
+          }`,
+          [{ currency: orb, amount: remaining }],
+          `Chance, dass alle offenen Affixe passen ≈ ${pct(p)}.`
+        )
+      b.step('Bewerten & listen', 'Fertiges Item erneut prüfen; bei Erfolg zum Preis vergleichbarer Trade-Listings einstellen.')
+      routes.push(
+        b.build({
+          id: perfect ? 'rare-exalt-perfect' : 'rare-exalt',
+          title: `${open.total} offene Affixe ${perfect ? 'mit Perfect Exalted ' : ''}slammen`,
+          summary: `${strong.length} T1/T2-Mod${strong.length === 1 ? '' : 's'} vorhanden, offen: ${open.prefixes} Prefix, ${open.suffixes} Suffix${open.known ? '' : ' (geschätzt)'}.`,
+          goal: goalText(item),
+          successScore: score * 1.1,
+          successChance: p,
+          failScore: fail,
+          confidence: open.known ? 0.5 : 0.3
+        })
+      )
+    }
+  }
+
+  // 2) Whittling loop: replace low-level mods deterministically
+  const whittlable = weak.filter((m) => m.tier !== undefined && strong.every((s) => (s.tier ?? 1) < (m.tier as number)))
+  if (open.total === 0 && strong.length >= 2 && whittlable.length > 0 && price(prices, 'omen-of-whittling') > 0) {
+    const b = new PlanBuilder(ctx)
+    const ordered = [...whittlable].sort((a, b2) => (b2.tier ?? 0) - (a.tier ?? 0))
+    let chance = 1
+    let score = baseScore
+    for (const m of ordered) {
+      const side = sideOf(m)
+      const pFix = pKeeper(item, side)
+      const l = loop(pFix)
+      chance *= l.chance
+      score += expectedDesiredModScore(item, 0.7) - modScore(m, slot)
+      const omen = side !== 'any' ? sideOmen('exaltation', side) : undefined
+      const useOmen = !!omen && price(prices, omen) > 0 && price(prices, omen) < target * 0.1
+      const cycle: Cost[] = useOmen && omen ? [...WHITTLE_CYCLE, { currency: omen, amount: 1 }] : WHITTLE_CYCLE
+      b.step(
+        `Whittling-Loop: „${fmtMod(m.text)}“ (T${m.tier}) ersetzen`,
+        `Omen of Whittling + Orb of Annulment entfernt den Mod mit dem niedrigsten Level – das ist dieser. Danach Exalted Orb${
+          useOmen ? ` mit ${omenLabel(side, 'Exaltation')}, damit die Seite stimmt` : ''
+        }. Ist der neue Mod schlecht, ist er wieder der niedrigste → Loop wiederholen.`,
+        cycle.map((c) => ({ ...c, amount: c.amount * l.tries })),
+        `Chance pro Zyklus ≈ ${pct(pFix)} auf einen passenden T1–T3-Mod → ~${l.tries.toFixed(1)} Zyklen. Abbruch, sobald ein guter Mod das niedrigste Level hätte.`
+      )
+    }
+    b.step('Bewerten & listen', 'Ergebnis prüfen; bei 5–6 passenden Mods zum Preis vergleichbarer Listings einstellen.')
+    routes.push(
+      b.build({
+        id: 'rare-whittle',
+        title: `${ordered.length} schwache${ordered.length > 1 ? '' : 'n'} Mod${ordered.length > 1 ? 's' : ''} per Whittling ersetzen`,
+        summary: `${strong.length} T1/T2-Mods bleiben sicher erhalten, nur die niedrigen Tiers werden getauscht.`,
+        goal: goalText(item),
+        successScore: score * 1.1,
+        successChance: chance,
+        failValue: cur,
+        confidence: 0.45,
+        warnings: ['Whittling trifft den Mod mit dem niedrigsten Mod-Level, nicht zwingend den mit dem schlechtesten Tier – bei gleichen Levels Risiko für einen guten Mod.']
+      })
+    )
+  }
+
+  // 3) Erasure/Chaos loop for a single weak mod that Whittling cannot target
+  const weakest = weakestMod(item)
+  if (open.total === 0 && strong.length >= 3 && weakest && !whittlable.includes(weakest) && sideOf(weakest) !== 'any') {
+    const side = sideOf(weakest)
+    const sideMods = side === 'prefix' ? item.prefixes : item.suffixes
+    const hit = 1 / Math.max(1, sideMods.length)
+    const pSuccess = hit * pKeeper(item, side)
+    const pDisaster = 1 - hit
+    const chance = pSuccess / (pSuccess + pDisaster)
+    const tries = 1 / (pSuccess + pDisaster)
+    const omen = sideOmen('erasure', side) as string
+    const b = new PlanBuilder(ctx)
+    b.step(
+      `${omenLabel(side, 'Erasure')} + Chaos Orb`,
+      `Chaos Orb entfernt nur einen ${sideName(side)} (${pct(hit)} Chance auf „${fmtMod(weakest.text)}“) und fügt einen neuen hinzu.`,
+      [
+        { currency: omen, amount: tries },
+        { currency: 'chaos-orb', amount: tries }
+      ],
+      `Erwartet ${tries.toFixed(1)} Versuche. Trifft es einen guten Mod, ist die Route gescheitert (${pct(pDisaster)} pro Versuch).`
+    )
+    b.step('Bewerten & listen', 'Sobald der neue Mod passt: aufhören und listen.')
+    const strongOnSide = strong.filter((m) => sideOf(m) === side)
+    const lost = strongOnSide.length ? strongOnSide.reduce((s, m) => s + modScore(m, slot), 0) / strongOnSide.length : 0
+    routes.push(
+      b.build({
+        id: 'rare-erasure',
+        title: `„${fmtMod(weakest.text)}“ per Erasure-Chaos ersetzen`,
+        summary: 'Whittling greift hier nicht (Level nicht eindeutig) – Chaos mit Seiten-Omen als riskante Alternative.',
+        goal: goalText(item),
+        successScore: (baseScore - modScore(weakest, slot) + expectedDesiredModScore(item, 0.7)) * 1.1,
+        successChance: chance,
+        failScore: baseScore - lost,
+        confidence: 0.3
+      })
+    )
+  }
+
+  // 4) Fracture a T1 keeper and rebuild the rest with Chaos
+  const t1 = strong.filter((m) => m.tier === 1 && !m.fractured)
+  if (t1.length >= 1 && strong.length <= 2 && mods.length >= 4 && price(prices, 'fracturing-orb') > 0) {
+    const pFract = strong.length / mods.length
+    const pKeep = pKeeper(item, 'any')
+    const wanted = 3
+    const chaosCount = wanted / pKeep / 0.7
+    const b = new PlanBuilder(ctx)
+    b.step(
+      'Fracturing Orb',
+      `Fixiert einen zufälligen Mod dauerhaft – Ziel: ${t1.map((m) => `„${fmtMod(m.text)}“`).join(' oder ')} (${pct(pFract)} Chance auf einen T1/T2-Mod).`,
+      [{ currency: 'fracturing-orb', amount: 1 }],
+      'Trifft es einen schlechten Mod, ist das Item nur noch Vendor-Ware.'
+    )
+    b.step(
+      'Chaos-Loop',
+      `Chaos Orbs, bis ${wanted} weitere Mods zur Zielliste gehören. Der fracturierte Mod bleibt immer erhalten. Nach jedem Chaos Hotkey drücken.`,
+      [{ currency: 'chaos-orb', amount: chaosCount }],
+      `Chance pro Chaos ≈ ${pct(pKeep)} auf einen passenden Mod → ~${chaosCount.toFixed(0)} Chaos. Mit Greater Chaos Orbs (höhere Mindest-Tiers) schneller, aber teurer.`
+    )
+    b.step('Bewerten & listen', 'Bei 4+ passenden Mods listen; der fracturierte T1-Mod ist das Verkaufsargument.')
+    routes.push(
+      b.build({
+        id: 'rare-fracture',
+        title: `„${fmtMod(t1[0].text)}“ fracturen und neu aufbauen`,
+        summary: 'Ein Top-Mod, der Rest ist schwach: fixieren und per Chaos um ihn herum craften.',
+        goal: goalText(item),
+        successScore: (strongScore + wanted * expectedDesiredModScore(item, 0.65) + (5 - wanted) * expectedRandomModScore(item)) * 1.1,
+        successChance: pFract * 0.5,
+        failValue: cur * 0.5,
+        confidence: 0.3
+      })
+    )
+  }
+
+  // 5) Nearly perfect, full → Divine for better rolls
+  if (open.total === 0 && strong.length >= 4 && price(prices, 'divine-orb') > 0) {
+    const b = new PlanBuilder(ctx)
+    b.step('Divine Orb', 'Würfelt alle Mod-Werte innerhalb ihrer Tiers neu. Nur bei sichtbar niedrigen Rolls auf den T1/T2-Mods.', [{ currency: 'divine-orb', amount: 1 }])
+    b.step('Bewerten & listen', 'Bei hohen Rolls listen; Käufer von Top-Rares zahlen für Max-Rolls deutlich mehr.')
+    routes.push(
+      b.build({
+        id: 'rare-divine',
+        title: 'Rolls mit Divine Orb maximieren',
+        summary: `${strong.length} T1/T2-Mods – das Item ist fast fertig, nur die Zahlen sind verbesserbar.`,
+        goal: 'Hohe Rolls auf allen Top-Mods',
+        successValue: cur * 1.4,
+        failValue: cur * 0.85,
+        successChance: 0.4,
+        confidence: 0.3,
+        warnings: ['Nur sinnvoll, wenn die aktuellen Rolls erkennbar im unteren Bereich liegen.']
+      })
+    )
+  }
+
+  // 6) Recombinator: one side is excellent, the other weak
+  const strongP = strong.filter((m) => m.kind === 'prefix')
+  const strongS = strong.filter((m) => m.kind === 'suffix')
+  const goodSide: Side | undefined =
+    strongP.length >= 2 && strongS.length <= 1 ? 'prefix' : strongS.length >= 2 && strongP.length <= 1 ? 'suffix' : undefined
+  if (goodSide && isHighEndBase(item)) {
+    const ours = goodSide === 'prefix' ? strongP : strongS
+    const otherSide = goodSide === 'prefix' ? 'Suffix' : 'Prefix'
+    const ownSidePlural = goodSide === 'prefix' ? 'Prefixe' : 'Suffixe'
+    const partnerMods = 3
+    const partnerScore = partnerMods * expectedDesiredModScore(item, 0.85)
+    const partnerCost = Math.max(30, scoreToExalted(partnerScore, item, prices) * 0.8)
+    const wanted = ours.length + partnerMods
+    const chance = Math.max(0.08, 0.3 - 0.05 * (wanted - 4))
+    const b = new PlanBuilder(ctx)
+    b.step(
+      `Partner-Item kaufen: ${item.itemClass} mit ${partnerMods} T1/T2-${otherSide}en`,
+      `Gleiche Item-Klasse, möglichst ohne ${ownSidePlural} (oder nur schlechte). Keine Mod-Gruppe darf doppelt vorkommen.`,
+      [{ currency: 'exalted-orb', amount: partnerCost }],
+      'Preis = Schätzung für ein solches Partner-Item auf dem Trade-Markt.'
+    )
+    b.step(
+      'Rekombinator (Reforging Bench)',
+      `Beide Items rekombinieren. Ziel: deine ${ours.length} ${ownSidePlural} + die ${partnerMods} ${otherSide}e des Partners.`,
+      [],
+      `Geschätzte Chance ≈ ${pct(chance)}. Je weniger unerwünschte Mods auf beiden Items, desto höher.`
+    )
+    b.step('Bewerten & listen', 'Bei Erfolg hast du ein 5–6-Mod-Item mit ausschließlich Top-Mods.')
+    routes.push(
+      b.build({
+        id: 'rare-recombine',
+        title: `Rekombinieren: ${ours.length} starke ${ownSidePlural} + Partner`,
+        summary: `Eine Seite ist bereits top (${ours.map((m) => fmtMod(m.text)).join(', ')}), die andere schwach.`,
+        goal: goalText(item),
+        successScore: (strongScore + partnerScore) * 1.1,
+        successChance: chance,
+        failValue: cur * 0.3,
+        confidence: 0.25,
+        warnings: ['Rekombinator-Wahrscheinlichkeiten sind Schätzwerte – beide Items werden verbraucht.']
+      })
+    )
+  }
+
+  return routes
 }
+
+

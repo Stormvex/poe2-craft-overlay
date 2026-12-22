@@ -37,14 +37,14 @@ export function SettingsPanel({
           ))}
         </select>
       </label>
-      <label>
-        Mindestprofit (Exalted)
+      <label title="Routen, die selbst bei Erfolg weniger Profit bringen, werden ausgeblendet">
+        Zielprofit bei Erfolg (Divine)
         <input
           type="number"
           min={0}
           step={0.5}
-          value={settings.minProfitExalted}
-          onChange={(e) => void onChange({ minProfitExalted: Number(e.target.value) })}
+          value={settings.targetProfitDivine}
+          onChange={(e) => void onChange({ targetProfitDivine: Math.max(0, Number(e.target.value) || 0) })}
         />
       </label>
       <label>

@@ -8,13 +8,13 @@ Funktioniert wie PoE Overlay / Awakened PoE Trade: der Hotkey sendet `Ctrl+Alt+C
 
 - Hotkey-Overlay (transparent, always-on-top, Tray-Icon), Esc / erneuter Hotkey schließt
 - Item-Parser für normale und Advanced-Beschreibungen (Prefix/Suffix, Tier, Tags, Fractured, Implicits, Runen)
-- Regelbasierter Crafting-Planer für PoE2-Currency:
-  - Normal: Essenz-Route, Alchemy → Exalt, Transmute → Aug → Regal → Exalt
-  - Magic: Essenz (Magic → Rare) oder Regal → Exalt
-  - Rare: offene Affixe exalten (inkl. Sinistral/Dextral-Omen), schwachen Mod ersetzen (Omen of Whittling + Annul, Erasure + Chaos, Chaos), Fracturing Orb, Divine, Vaal
-  - Unique / Corrupted / Mirrored: Verkaufen bzw. Vaal-Hinweis
+- **Divine-fokussierter Crafting-Planer**: zeigt nur Routen, die bei Erfolg mindestens den eingestellten **Zielprofit in Divine** (Standard 1 div) bringen – alles andere wird als „nicht craften“ mit Begründung ausgewiesen
+  - Jede Route ist ein Gamble-Modell: **Wert bei Erfolg**, **Trefferchance**, erwartete Kosten (inkl. Wiederholungen) und **Erwartungswert (EV)**
+  - Normal/Magic (nur ilvl 79+ Expert-Bases bzw. Schmuck): Base-Roll (Transmute/Aug bis beide Mods passen) → Greater/Perfect Essence → Exalt-Slams mit Stopp-Regel, optional Whittling-Loop für schlechte Slams
+  - Rare: offene Affixe slammen (Sinistral/Dextral-Omen für die bessere Seite, Variante mit Perfect Exalted), **Whittling-Loop** (Omen of Whittling + Annul + Exalt, bis der Slot einen T1–T3-Mod hat), Erasure-Chaos, Fracturing + Chaos-Loop, Divine für Max-Rolls, **Rekombinator** (starke Prefixe/Suffixe + Partner-Item)
+  - Unique / Corrupted / Mirrored: Verkaufen bzw. geschützt korrumpieren (Omen of Corruption)
 - Live-Preise von [poe2scout.com](https://poe2scout.com) – Liga wird automatisch auf die **aktuelle Season** gesetzt (umschaltbar), 15-min-Cache, Offline-Fallback-Tabelle
-- Einstellungen: Hotkey, Liga, Mindestprofit, Deckkraft
+- Einstellungen: Hotkey, Liga, **Zielprofit (Divine)**, Deckkraft
 - Item-Text kann auch manuell ins Overlay eingefügt werden
 
 ## Installation / Start
@@ -41,7 +41,14 @@ npm run typecheck
 
 ## Hinweise zur Bewertung
 
-Die Wertschätzung ist eine **Heuristik** (Mod-Gewichtung × Tier × Base-Multiplikator, konvex skaliert). Sie dient zum Vergleich der Routen untereinander, nicht als exakter Marktpreis. Je Plan wird eine Konfidenz angezeigt; die Advanced-Beschreibung (Ctrl+Alt+C) liefert deutlich bessere Ergebnisse als die einfache Kopie.
+Die Wertschätzung ist eine **Heuristik**, bewusst auf den High-End-Markt zugeschnitten:
+
+- Jeder Mod bekommt einen Score (Gewichtung × Tier, Bonus für slot-typische Verkaufs-Mods). Der Item-Score wird ins Verhältnis zum **Slot-Optimum** (3 beste Prefixe + 3 beste Suffixe, alle T1) gesetzt.
+- Die Wertkurve ist sehr steil und an den **Divine-Preis** gekoppelt: ein perfektes Item liegt beim Slot-Anker (Waffe ≈ 40 div, Schmuck ≈ 25 div, Rüstung ≈ 15 div, skaliert mit ilvl/Expert-Base), ein 4-Mod-Rare mit mittleren Tiers nur bei wenigen Exalted – so wie der Markt Rares tatsächlich bepreist.
+- Trefferchancen basieren auf dem geschätzten Mod-Pool pro Slot/Seite (bereits vorhandene Mod-Gruppen können nicht erneut rollen) und der Tier-Verteilung je ilvl.
+- Routen werden nach **EV** sortiert, aber nur angezeigt, wenn der **Profit bei Erfolg ≥ Zielprofit** ist. Fehlt eine solche Route, erklärt das Overlay warum (Base zu schwach, zu wenige T1/T2-Mods, fehlende Tier-Infos, …).
+
+Für Rares ist die Advanced-Beschreibung (Ctrl+Alt+C) Pflicht – ohne Tier-Infos lassen sich starke und schwache Mods nicht unterscheiden.
 
 ## Projektstruktur
 

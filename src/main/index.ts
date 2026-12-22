@@ -11,8 +11,29 @@ let overlay: BrowserWindow | null = null
 let tray: Tray | null = null
 let busy = false
 
+// Never let a stray exception take the whole tray app down.
+process.on('uncaughtException', (err) => console.error('[main] uncaughtException', err))
+process.on('unhandledRejection', (reason) => console.error('[main] unhandledRejection', reason))
+
 function settings(): Settings {
   return loadSettings()
+}
+
+function ensureOverlay(): BrowserWindow {
+  if (!overlay || overlay.isDestroyed()) overlay = createOverlay()
+  return overlay
+}
+
+function send(channel: string, payload?: unknown): void {
+  const win = ensureOverlay()
+  if (win.webContents.isDestroyed()) return
+  if (win.webContents.isLoading()) {
+    win.webContents.once('did-finish-load', () => {
+      if (!win.webContents.isDestroyed()) win.webContents.send(channel, payload)
+    })
+    return
+  }
+  win.webContents.send(channel, payload)
 }
 
 function createOverlay(): BrowserWindow {
@@ -39,20 +60,32 @@ function createOverlay(): BrowserWindow {
     return { action: 'deny' }
   })
 
+  win.webContents.on('console-message', (_e, level, message, line, sourceId) => {
+    if (level >= 2) console.error(`[renderer] ${message} (${sourceId}:${line})`)
+  })
+  win.webContents.on('render-process-gone', (_e, details) => {
+    console.error('[renderer gone]', details)
+    if (details.reason !== 'clean-exit' && !win.isDestroyed()) win.webContents.reload()
+  })
+  win.on('unresponsive', () => console.error('[renderer unresponsive]'))
+  win.on('closed', () => {
+    overlay = null
+  })
+
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void win.loadFile(join(__dirname, '../renderer/index.html'))
   return win
 }
 
 function showOverlayNearCursor(): void {
-  if (!overlay) overlay = createOverlay()
+  const win = ensureOverlay()
   const cursor = screen.getCursorScreenPoint()
   const display = screen.getDisplayNearestPoint(cursor)
-  const [w, h] = overlay.getSize()
+  const [w, h] = win.getSize()
   const x = Math.min(Math.max(cursor.x + 24, display.workArea.x), display.workArea.x + display.workArea.width - w)
   const y = Math.min(Math.max(cursor.y - 40, display.workArea.y), display.workArea.y + display.workArea.height - h)
-  overlay.setPosition(Math.round(x), Math.round(y))
-  overlay.showInactive()
+  win.setPosition(Math.round(x), Math.round(y))
+  win.showInactive()
 }
 
 async function handleHotkey(): Promise<void> {
@@ -60,9 +93,9 @@ async function handleHotkey(): Promise<void> {
   busy = true
   try {
     const cfg = settings()
-    overlay ??= createOverlay()
-    const wasVisible = overlay.isVisible()
-    overlay.webContents.send('overlay:loading')
+    const win = ensureOverlay()
+    const wasVisible = win.isVisible()
+    send('overlay:loading')
     showOverlayNearCursor()
 
     // Advanced description first (prefix/suffix/tier), simple copy as fallback.
@@ -72,15 +105,20 @@ async function handleHotkey(): Promise<void> {
     const item = text ? parseItem(text) : null
     if (!item) {
       // Hotkey pressed without an item under the cursor: treat as toggle and close the overlay.
-      if (wasVisible) overlay.hide()
-      else overlay.webContents.send('overlay:error', 'Kein Item in der Zwischenablage. Maus über ein Item im Spiel halten und Hotkey drücken.')
+      if (wasVisible && !win.isDestroyed()) win.hide()
+      else send('overlay:error', 'Kein Item in der Zwischenablage. Maus über ein Item im Spiel halten und Hotkey drücken.')
       return
     }
     const prices = await getPrices(cfg.league)
-    const result: Analysis = analyze(item, prices, cfg.minProfitExalted)
-    overlay.webContents.send('overlay:analysis', result)
+    const result: Analysis = analyze(item, prices, cfg.targetProfitDivine)
+    send('overlay:analysis', result)
   } catch (err) {
-    overlay?.webContents.send('overlay:error', String((err as Error)?.message ?? err))
+    console.error('[main] hotkey failed', err)
+    try {
+      send('overlay:error', String((err as Error)?.message ?? err))
+    } catch (inner) {
+      console.error('[main] could not report error to overlay', inner)
+    }
   } finally {
     busy = false
   }
@@ -88,7 +126,12 @@ async function handleHotkey(): Promise<void> {
 
 function registerHotkey(): boolean {
   globalShortcut.unregisterAll()
-  return globalShortcut.register(settings().hotkey, () => void handleHotkey())
+  try {
+    return globalShortcut.register(settings().hotkey, () => void handleHotkey())
+  } catch (err) {
+    console.error('[main] hotkey registration failed', err)
+    return false
+  }
 }
 
 function createTray(): void {
@@ -125,12 +168,14 @@ ipcMain.handle('leagues:get', async () => {
 ipcMain.handle('analyze:text', async (_e, text: string) => {
   const item = parseItem(text)
   if (!item) return null
-  return analyze(item, await getPrices(settings().league), settings().minProfitExalted)
+  return analyze(item, await getPrices(settings().league), settings().targetProfitDivine)
 })
-ipcMain.on('overlay:hide', () => overlay?.hide())
+ipcMain.on('overlay:hide', () => {
+  if (overlay && !overlay.isDestroyed()) overlay.hide()
+})
 
 app.whenReady().then(() => {
-  overlay = createOverlay()
+  ensureOverlay()
   createTray()
   if (!registerHotkey()) console.error(`Hotkey ${settings().hotkey} konnte nicht registriert werden.`)
   void getPrices(settings().league)

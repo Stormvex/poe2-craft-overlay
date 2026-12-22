@@ -7,7 +7,15 @@ const file = (): string => join(app.getPath('userData'), 'settings.json')
 
 export function loadSettings(): Settings {
   try {
-    if (existsSync(file())) return { ...DEFAULT_SETTINGS, ...(JSON.parse(readFileSync(file(), 'utf8')) as Partial<Settings>) }
+    if (existsSync(file())) {
+      const stored = JSON.parse(readFileSync(file(), 'utf8')) as Partial<Settings>
+      const merged: Settings = { ...DEFAULT_SETTINGS, ...stored }
+      // Migration: the old "minProfitExalted" is replaced by a Divine-based target.
+      if (stored.targetProfitDivine === undefined) merged.targetProfitDivine = DEFAULT_SETTINGS.targetProfitDivine
+      delete merged.minProfitExalted
+      if (!Number.isFinite(merged.targetProfitDivine) || merged.targetProfitDivine < 0) merged.targetProfitDivine = DEFAULT_SETTINGS.targetProfitDivine
+      return merged
+    }
   } catch {
     // corrupt file → defaults
   }

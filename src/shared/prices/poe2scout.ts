@@ -38,7 +38,11 @@ export const CURRENCIES: Record<string, { name: string; apiIds: string[]; catego
   'greater-essence-of-ice': { name: 'Greater Essence of Ice', apiIds: ['greater-essence-of-ice'], category: 'essences' },
   'greater-essence-of-electricity': { name: 'Greater Essence of Electricity', apiIds: ['greater-essence-of-electricity'], category: 'essences' },
   'greater-essence-of-battle': { name: 'Greater Essence of Battle', apiIds: ['greater-essence-of-battle'], category: 'essences' },
-  'greater-essence-of-sorcery': { name: 'Greater Essence of Sorcery', apiIds: ['greater-essence-of-sorcery'], category: 'essences' }
+  'greater-essence-of-sorcery': { name: 'Greater Essence of Sorcery', apiIds: ['greater-essence-of-sorcery'], category: 'essences' },
+  'perfect-essence-of-the-body': { name: 'Perfect Essence of the Body', apiIds: ['perfect-essence-of-the-body'], category: 'essences' },
+  'perfect-essence-of-haste': { name: 'Perfect Essence of Haste', apiIds: ['perfect-essence-of-haste'], category: 'essences' },
+  'perfect-essence-of-battle': { name: 'Perfect Essence of Battle', apiIds: ['perfect-essence-of-battle'], category: 'essences' },
+  'perfect-essence-of-sorcery': { name: 'Perfect Essence of Sorcery', apiIds: ['perfect-essence-of-sorcery'], category: 'essences' }
 }
 
 /**
@@ -79,7 +83,11 @@ export const FALLBACK_PRICES: Record<string, number> = {
   'greater-essence-of-ice': 2,
   'greater-essence-of-electricity': 2,
   'greater-essence-of-battle': 4,
-  'greater-essence-of-sorcery': 4
+  'greater-essence-of-sorcery': 4,
+  'perfect-essence-of-the-body': 45,
+  'perfect-essence-of-haste': 60,
+  'perfect-essence-of-battle': 40,
+  'perfect-essence-of-sorcery': 40
 }
 
 export function fallbackSnapshot(league = 'Standard'): PriceSnapshot {

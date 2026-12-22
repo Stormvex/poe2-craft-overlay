@@ -1,12 +1,18 @@
 import { useState } from 'react'
 import type { Analysis, CraftPlan } from '@shared/types'
-import { fmtAmount, fmtEx } from '../format'
+import { fmtAmount, fmtEx, fmtPct } from '../format'
 
 export function PlanList({ analysis }: { analysis: Analysis }): JSX.Element {
   const [open, setOpen] = useState(0)
-  const { plans, prices } = analysis
+  const { plans, prices, targetProfitExalted } = analysis
+  const craftable = plans.filter((p) => p.id !== 'sell')
   return (
     <section className="plans">
+      <div className="plans-head muted">
+        {craftable.length > 0
+          ? `${craftable.length} Route${craftable.length > 1 ? 'n' : ''} mit ≥ ${fmtEx(targetProfitExalted, prices)} Profit bei Erfolg`
+          : `Keine Route mit ≥ ${fmtEx(targetProfitExalted, prices)} Profit bei Erfolg`}
+      </div>
       {plans.map((plan, i) => (
         <PlanCard key={plan.id} plan={plan} prices={prices} expanded={open === i} best={i === 0 && plan.id !== 'sell'} onToggle={() => setOpen(open === i ? -1 : i)} />
       ))}
@@ -27,29 +33,48 @@ function PlanCard({
   best: boolean
   onToggle: () => void
 }): JSX.Element {
-  const profitClass = plan.profitExalted > 0 ? 'good' : plan.profitExalted < 0 ? 'bad' : ''
+  const isSell = plan.id === 'sell'
+  const evClass = plan.profitExalted > 0 ? 'good' : plan.profitExalted < 0 ? 'bad' : ''
+  const div = prices.divineInExalted
+  const divineUpside = div > 0 && plan.profitOnSuccessExalted >= div
   return (
     <article className={`plan ${expanded ? 'expanded' : ''} ${best ? 'best' : ''}`}>
       <button className="plan-head" onClick={onToggle}>
         <div className="plan-title">
           {best && <span className="badge">Empfohlen</span>}
+          {!isSell && divineUpside && <span className="badge div">Divine-Upside</span>}
           {plan.title}
         </div>
-        <div className="plan-numbers">
-          <span title="Erwartete Kosten">Kosten {fmtEx(plan.totalCostExalted, prices)}</span>
-          <span title="Geschätzter Verkaufswert">Wert {fmtEx(plan.estimatedValueExalted, prices)}</span>
-          <span className={`profit ${profitClass}`} title="Erwarteter Profit gegenüber Verkauf im Ist-Zustand">
-            {plan.profitExalted >= 0 ? '+' : ''}
-            {fmtEx(plan.profitExalted, prices)}
-          </span>
-        </div>
+        {!isSell && (
+          <div className="plan-numbers">
+            <span title="Verkaufswert, wenn der Craft sein Ziel erreicht">
+              Bei Erfolg <strong className="good">{fmtEx(plan.successValueExalted, prices)}</strong>
+            </span>
+            <span title="Geschätzte Chance, das Ziel zu erreichen">Chance {fmtPct(plan.successChance)}</span>
+            <span title="Erwartete Gesamtkosten (inkl. erwarteter Wiederholungen)">Kosten {fmtEx(plan.totalCostExalted, prices)}</span>
+            <span className={`profit ${evClass}`} title="Erwartungswert: wahrscheinlichkeitsgewichteter Profit gegenüber Verkauf im Ist-Zustand">
+              EV {plan.profitExalted >= 0 ? '+' : ''}
+              {fmtEx(plan.profitExalted, prices)}
+            </span>
+          </div>
+        )}
       </button>
       {expanded && (
         <div className="plan-body">
           <p className="muted">{plan.summary}</p>
-          <p>
-            <strong>Ziel:</strong> {plan.goal} · <strong>Konfidenz:</strong> {Math.round(plan.confidence * 100)} %
-          </p>
+          {!isSell && (
+            <p className="plan-kpis">
+              <span>
+                <strong>Profit bei Erfolg:</strong> <span className="good">+{fmtEx(plan.profitOnSuccessExalted, prices)}</span>
+              </span>
+              <span>
+                <strong>Ziel:</strong> {plan.goal}
+              </span>
+              <span>
+                <strong>Konfidenz:</strong> {Math.round(plan.confidence * 100)} %
+              </span>
+            </p>
+          )}
           <ol className="steps">
             {plan.steps.map((s) => (
               <li key={s.index}>
