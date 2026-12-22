@@ -51,6 +51,12 @@ export default function App(): JSX.Element {
     if (state.kind === 'result' && session) setState({ kind: 'result', analysis: { ...state.analysis, session } })
   }
 
+  const reloadPrices = async (): Promise<void> => {
+    // Main re-publishes the analysis of the last hotkey item via onAnalysis once prices are back.
+    const prices = await window.overlay.reloadPrices()
+    if (state.kind === 'result') setState({ kind: 'result', analysis: { ...state.analysis, prices } })
+  }
+
   const analyzePaste = async (): Promise<void> => {
     if (!paste.trim()) return
     setState({ kind: 'loading' })
@@ -115,8 +121,16 @@ export default function App(): JSX.Element {
 
       {state.kind === 'result' && (
         <footer className="statusbar">
-          Preise: {state.analysis.prices.source === 'poe2scout' ? 'poe2scout' : 'Offline-Fallback'} · Liga {state.analysis.prices.league} · 1 div ≈{' '}
-          {Math.round(state.analysis.prices.divineInExalted)} ex
+          <span>
+            Preise: {state.analysis.prices.source === 'poe2scout' ? 'poe2scout' : <span className="warn">Offline-Fallback</span>} · Liga {state.analysis.prices.league} · 1 div ≈{' '}
+            {Math.round(state.analysis.prices.divineInExalted)} ex
+          </span>
+          {state.analysis.prices.source !== 'poe2scout' && (
+            <button className="link" onClick={() => void reloadPrices()} title={state.analysis.prices.error ?? 'poe2scout nicht erreichbar'}>
+              ↻ neu laden
+            </button>
+          )}
+          {state.analysis.prices.error && <div className="statusbar-error">poe2scout: {state.analysis.prices.error}</div>}
         </footer>
       )}
     </div>

@@ -596,3 +596,36 @@ button.primary {
   font-variant-numeric: tabular-nums;
   opacity: 0.8;
 }
+
+.statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.statusbar-error {
+  flex-basis: 100%;
+  color: var(--warn);
+}
+button.link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  opacity: 0.85;
+}
+button.link:hover {
+  opacity: 1;
+}
+.rejected {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  font-size: 11px;
+}
+.rejected .plan {
+  opacity: 0.8;
+}

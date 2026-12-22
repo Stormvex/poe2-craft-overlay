@@ -243,7 +243,11 @@ export function analyze(rawItem: ParsedItem, prices: PriceSnapshot, targetProfit
     .sort((a, b) => b.profitExalted - a.profitExalted)
 
   const verdict = qualified.length ? undefined : explainNoRoute(ctx, candidates)
-  return { ...base, plans: [...qualified, sellAsIs(ctx, verdict)], verdict }
+  const rejected = candidates
+    .filter((p) => p.steps.length > 0 && !qualified.includes(p))
+    .sort((a, b) => b.profitOnSuccessExalted - a.profitOnSuccessExalted)
+    .slice(0, 3)
+  return { ...base, plans: [...qualified, sellAsIs(ctx, verdict)], verdict, rejected: rejected.length ? rejected : undefined }
 }
 
 function explainNoRoute(ctx: Ctx, candidates: CraftPlan[]): string {

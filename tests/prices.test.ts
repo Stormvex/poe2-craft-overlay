@@ -29,4 +29,25 @@ describe('poe2scout client', () => {
     expect(snap.prices['omen-of-whittling'].exalted).toBeGreaterThan(0)
     expect(calls.some((u) => u.includes('league=Season%20X'))).toBe(true)
   })
+
+  it('tolerates a single broken category and reports it instead of failing everything', async () => {
+    const fetcher = async (url: string): Promise<unknown> => {
+      if (url.endsWith('/leagues')) return [{ value: 'Season X', divinePrice: 300 }]
+      if (url.includes('/items/currency/currency')) return { items: [{ apiId: 'chaos', currentPrice: 9 }] }
+      throw new Error('HTTP 404 for ' + url)
+    }
+    const snap = await fetchPrices('auto', fetcher)
+    expect(snap.source).toBe('poe2scout')
+    expect(snap.prices['chaos-orb'].exalted).toBe(9)
+    expect(snap.divineInExalted).toBe(300)
+    expect(snap.error).toMatch(/404/)
+  })
+
+  it('fails when no currency prices at all come back (league renamed, blocked)', async () => {
+    const fetcher = async (url: string): Promise<unknown> => {
+      if (url.endsWith('/leagues')) return [{ value: 'Season X' }]
+      throw new Error('HTTP 403')
+    }
+    await expect(fetchPrices('auto', fetcher)).rejects.toThrow(/403/)
+  })
 })

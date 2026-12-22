@@ -50,6 +50,8 @@ export interface PriceSnapshot {
   source: 'poe2scout' | 'fallback'
   divineInExalted: number
   prices: Record<string, CurrencyPrice>
+  /** Why live prices could not be loaded (source = fallback) */
+  error?: string
 }
 
 export interface CraftStep {
@@ -99,6 +101,8 @@ export interface Analysis {
   targetProfitExalted: number
   /** Why no high-value route exists (when plans only contain "sell") */
   verdict?: string
+  /** Best routes that were considered but stay below the profit target – shown for transparency */
+  rejected?: CraftPlan[]
   /** Active crafting session this item belongs to, if any */
   session?: import('./session/craftSession').CraftSession
   /** Set when a session is active but the scanned item is a different one */

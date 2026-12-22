@@ -6,6 +6,7 @@ const api = {
   getSettings: (): Promise<Settings> => ipcRenderer.invoke('settings:get'),
   setSettings: (patch: Partial<Settings>): Promise<Settings> => ipcRenderer.invoke('settings:set', patch),
   getPrices: (force?: boolean): Promise<PriceSnapshot> => ipcRenderer.invoke('prices:get', force),
+  reloadPrices: (): Promise<PriceSnapshot> => ipcRenderer.invoke('prices:reload'),
   getLeagues: (): Promise<string[]> => ipcRenderer.invoke('leagues:get'),
   analyzeText: (text: string): Promise<Analysis | null> => ipcRenderer.invoke('analyze:text', text),
   hide: (): void => ipcRenderer.send('overlay:hide'),

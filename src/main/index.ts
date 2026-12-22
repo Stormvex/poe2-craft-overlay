@@ -1,10 +1,10 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, screen, Tray, Menu, nativeImage, shell } from 'electron'
+import { app, BrowserWindow, globalShortcut, ipcMain, net, screen, Tray, Menu, nativeImage, shell } from 'electron'
 import { join } from 'path'
 import { loadSettings, saveSettings } from './settingsStore'
 import type { Analysis, Settings } from '@shared/types'
 import { parseItem } from '@shared/parser/itemParser'
 import { analyze } from '@shared/planner/planner'
-import { fetchLeagues, getPrices } from '@shared/prices/poe2scout'
+import { SCOUT_HEADERS, fetchLeagues, getPrices, parseJsonResponse, setPriceFetcher } from '@shared/prices/poe2scout'
 import { grabItemText } from './clipboard'
 import { addManualCost, advanceSession, matchesSession, startSession, type CraftSession } from '@shared/session/craftSession'
 import { loadSession, saveSession } from './sessionStore'
@@ -44,8 +44,11 @@ function analyzeWithSession(item: Item, prices: Prices, cfg: Settings, market?: 
  * Sends a fast heuristic analysis first and a market-calibrated one as soon as the trade site answered.
  * Items in an active session are evaluated once (with market data) so the session log is not advanced twice.
  */
+let lastItem: Item | null = null
+
 async function publishAnalysis(item: Item, prices: Prices, cfg: Settings): Promise<void> {
   const seq = ++analysisSeq
+  lastItem = item
   if (!inActiveSession(item)) {
     const quick = analyze(item, prices, cfg.targetProfitDivine)
     if (session && session.status === 'active') quick.sessionMismatch = { planTitle: session.planTitle, baseType: session.baseType }
@@ -224,6 +227,12 @@ ipcMain.handle('analyze:text', async (_e, text: string) => {
   const prices = await getPrices(cfg.league)
   return analyzeWithSession(item, prices, cfg, await getMarket(item, prices, cfg))
 })
+ipcMain.handle('prices:reload', async () => {
+  const cfg = settings()
+  const prices = await getPrices(cfg.league, true)
+  if (lastItem) void publishAnalysis(lastItem, prices, cfg)
+  return prices
+})
 ipcMain.handle('session:get', () => session)
 ipcMain.handle('session:start', async (_e, analysis: Analysis, planId: string) => {
   const prices = await getPrices(settings().league)
@@ -246,6 +255,8 @@ ipcMain.on('overlay:hide', () => {
 })
 
 app.whenReady().then(() => {
+  // Chromium network stack: proper TLS/HTTP2 fingerprint, system proxy, passes CDN bot checks that reject Node's fetch.
+  setPriceFetcher(async (url) => parseJsonResponse(await net.fetch(url, { headers: SCOUT_HEADERS }), url))
   session = loadSession()
   ensureOverlay()
   createTray()

@@ -4,7 +4,8 @@ import { fmtAmount, fmtEx, fmtPct } from '../format'
 
 export function PlanList({ analysis, onStartSession }: { analysis: Analysis; onStartSession?: (planId: string) => void }): JSX.Element {
   const [open, setOpen] = useState(0)
-  const { plans, prices, targetProfitExalted } = analysis
+  const [showRejected, setShowRejected] = useState(false)
+  const { plans, prices, targetProfitExalted, rejected = [] } = analysis
   const craftable = plans.filter((p) => p.id !== 'sell')
   return (
     <section className="plans">
@@ -16,6 +17,17 @@ export function PlanList({ analysis, onStartSession }: { analysis: Analysis; onS
       {plans.map((plan, i) => (
         <PlanCard key={plan.id} plan={plan} prices={prices} expanded={open === i} best={i === 0 && plan.id !== 'sell'} onToggle={() => setOpen(open === i ? -1 : i)} onStart={onStartSession} />
       ))}
+      {rejected.length > 0 && (
+        <div className="rejected">
+          <button className="link" onClick={() => setShowRejected((v) => !v)}>
+            {showRejected ? '▾' : '▸'} {rejected.length} geprüfte Route{rejected.length > 1 ? 'n' : ''} unter deinem Ziel (zum Vergleich)
+          </button>
+          {showRejected &&
+            rejected.map((plan, i) => (
+              <PlanCard key={plan.id} plan={plan} prices={prices} expanded={open === 100 + i} best={false} onToggle={() => setOpen(open === 100 + i ? -1 : 100 + i)} onStart={onStartSession} />
+            ))}
+        </div>
+      )}
     </section>
   )
 }

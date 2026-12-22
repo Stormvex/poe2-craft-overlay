@@ -116,13 +116,30 @@ interface ScoutPage {
   items?: ScoutItem[]
 }
 
-type Fetcher = (url: string) => Promise<unknown>
+export type Fetcher = (url: string) => Promise<unknown>
 
-const defaultFetcher: Fetcher = async (url) => {
-  const res = await fetch(url, { headers: { 'User-Agent': 'poe2-craft-overlay/0.1 (github.com/MaximilianHannig)' } })
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`)
-  return res.json()
+export const SCOUT_HEADERS = {
+  'User-Agent': 'poe2-craft-overlay/0.1 (github.com/MaximilianHannig/poe2-craft-overlay)',
+  Accept: 'application/json'
 }
+
+export async function parseJsonResponse(res: { ok: boolean; status: number; text: () => Promise<string> }, url: string): Promise<unknown> {
+  const body = await res.text()
+  if (!res.ok) throw new Error(`HTTP ${res.status} für ${url.replace(POE2SCOUT_BASE, '')}${res.status === 403 ? ' (Bot-Schutz?)' : ''}`)
+  try {
+    return JSON.parse(body)
+  } catch {
+    throw new Error(`Keine JSON-Antwort von ${url.replace(POE2SCOUT_BASE, '')} (${body.slice(0, 40).replace(/\s+/g, ' ')}…)`)
+  }
+}
+
+let fetcherImpl: Fetcher = async (url) => parseJsonResponse(await fetch(url, { headers: SCOUT_HEADERS }), url)
+
+/** Lets the Electron main process swap in Chromium's network stack (net.fetch), which passes CDN checks that block plain Node fetches. */
+export function setPriceFetcher(f: Fetcher): void {
+  fetcherImpl = f
+}
+const defaultFetcher: Fetcher = (url) => fetcherImpl(url)
 
 export async function fetchLeagues(fetcher: Fetcher = defaultFetcher): Promise<Poe2ScoutLeague[]> {
   const data = (await fetcher(`${POE2SCOUT_BASE}/leagues`)) as unknown
@@ -165,17 +182,27 @@ export async function fetchPrices(leagueSetting: string | 'auto', fetcher: Fetch
   const prices: Record<string, CurrencyPrice> = {}
 
   const categories = Array.from(new Set(Object.values(CURRENCIES).map((c) => c.category)))
+  const failures: string[] = []
   for (const category of categories) {
     let page = 1
     let pages = 1
-    do {
-      const url = `${POE2SCOUT_BASE}/items/currency/${category}?league=${encodeURIComponent(league)}&page=${page}&perPage=100`
-      const data = (await fetcher(url)) as ScoutPage | ScoutItem[]
-      const items = Array.isArray(data) ? data : (data.items ?? [])
-      mergeScoutItems(items, prices)
-      pages = Array.isArray(data) ? 1 : (data.pages ?? 1)
-      page += 1
-    } while (page <= pages && page <= 5)
+    try {
+      do {
+        const url = `${POE2SCOUT_BASE}/items/currency/${category}?league=${encodeURIComponent(league)}&page=${page}&perPage=100`
+        const data = (await fetcher(url)) as ScoutPage | ScoutItem[]
+        const items = Array.isArray(data) ? data : (data.items ?? [])
+        mergeScoutItems(items, prices)
+        pages = Array.isArray(data) ? 1 : (data.pages ?? 1)
+        page += 1
+      } while (page <= pages && page <= 5)
+    } catch (err) {
+      // One broken category (renamed slug, temporary 5xx) must not throw away the others.
+      failures.push(`${category}: ${(err as Error).message}`)
+    }
+  }
+  // Without Exalted/Divine nothing is calibrated – that counts as a failed fetch.
+  if (!prices['divine-orb'] && !leagues.find((l) => l.value === league)?.divinePrice) {
+    throw new Error(failures[0] ?? `Keine Currency-Preise für Liga „${league}“ (Liga-Name geändert?)`)
   }
 
   for (const [id, exalted] of Object.entries(FALLBACK_PRICES)) {
@@ -187,7 +214,7 @@ export async function fetchPrices(leagueSetting: string | 'auto', fetcher: Fetch
   const divineInExalted = divineFromLeague && divineFromLeague > 0 ? divineFromLeague : prices['divine-orb'].exalted
   prices['divine-orb'] = { id: 'divine-orb', name: 'Divine Orb', exalted: divineInExalted }
 
-  return { league, fetchedAt: Date.now(), source: 'poe2scout', divineInExalted, prices }
+  return { league, fetchedAt: Date.now(), source: 'poe2scout', divineInExalted, prices, error: failures.length ? failures.join('; ') : undefined }
 }
 
 let cache: PriceSnapshot | null = null
@@ -197,8 +224,10 @@ export async function getPrices(leagueSetting: string | 'auto', force = false): 
   if (!force && cache && leagueMatches && Date.now() - cache.fetchedAt < CACHE_TTL_MS) return cache
   try {
     cache = await fetchPrices(leagueSetting)
-  } catch {
-    if (!cache) cache = fallbackSnapshot(leagueSetting === 'auto' ? 'Standard' : leagueSetting)
+  } catch (err) {
+    const message = (err as Error)?.message ?? String(err)
+    console.error('[prices] poe2scout failed:', message)
+    if (!cache || cache.source === 'fallback') cache = { ...fallbackSnapshot(leagueSetting === 'auto' ? 'Standard' : leagueSetting), error: message }
   }
   return cache
 }
