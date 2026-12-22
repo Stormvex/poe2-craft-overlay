@@ -6,12 +6,14 @@ import {
   buildQuery,
   buildStatIndex,
   currentFilters,
+  fetchBaseMarket,
   fetchMarket,
   modValue,
   normalizeModText,
   quoteFromPrices,
   statIdFor,
   targetSpec,
+  tradeBaseType,
   type TradeFetcher
 } from '@shared/prices/tradeApi'
 import { ADVANCED_RARE, NORMAL_BASE } from './fixtures'
@@ -103,6 +105,26 @@ describe('query building', () => {
     expect(q.query.filters.trade_filters).toBeUndefined()
     expect(q.sort).toEqual({ price: 'asc' })
   })
+
+  it('sends the pure base type instead of the magic name or a Superior prefix (API 400 "Unknown item base type")', async () => {
+    const magic = parseItem(`Item Class: Boots\nRarity: Magic\nPrime Vaal Greaves of the Walrus\n--------\nItem Level: 82\n--------\n+40 to maximum Life\n`)!
+    expect(tradeBaseType(magic)).toBe('Vaal Greaves')
+    const superior = parseItem(`Item Class: Boots\nRarity: Normal\nSuperior Unknown Base\n--------\nQuality: +20% (augmented)\nItem Level: 82\n`)!
+    expect(tradeBaseType(superior)).toBe('Unknown Base')
+    expect(tradeBaseType(parseItem(ADVANCED_RARE)!)).toBe(parseItem(ADVANCED_RARE)!.baseType)
+
+    const bodies: { query: { type?: string } }[] = []
+    const fetcher: TradeFetcher = {
+      postJson: async (_url, body) => {
+        bodies.push(body as { query: { type?: string } })
+        return { id: 'x', total: 0, result: [] }
+      },
+      getJson: async () => ({ result: [] })
+    }
+    await fetchMarket(magic, prices, index, fetcher)
+    expect(bodies.length).toBeGreaterThan(0)
+    for (const b of bodies) expect(b.query.type).toBe('Vaal Greaves')
+  })
 })
 
 describe('quotes', () => {
@@ -111,14 +133,38 @@ describe('quotes', () => {
     expect(quoteFromPrices([10, 30, 20], 3, 'x', 'u')?.exalted).toBe(20)
     expect(quoteFromPrices([], 0, 'x', 'u')).toBeUndefined()
   })
+
+  it('answers a buy quote with the second-cheapest listing', () => {
+    expect(quoteFromPrices([70, 5, 9, 30], 4, 'x', 'u', 'buy')?.exalted).toBe(9)
+    expect(quoteFromPrices([12], 1, 'x', 'u', 'buy')?.exalted).toBe(12)
+  })
 })
 
-function mockFetcher(prices: Record<string, { amount: number; currency: string }[]>): TradeFetcher & { calls: string[] } {
+describe('base finder market', () => {
+  it('queries the finished archetype and the white base (rarity normal, ilvl ≥ wanted) with a buy quote', async () => {
+    const fetcher = mockFetcher({
+      s1: [{ amount: 3, currency: 'divine' }, { amount: 3, currency: 'divine' }, { amount: 4, currency: 'divine' }, { amount: 5, currency: 'divine' }, { amount: 6, currency: 'divine' }],
+      s2: [{ amount: 2, currency: 'exalted' }, { amount: 8, currency: 'exalted' }, { amount: 20, currency: 'exalted' }]
+    })
+    const item = parseItem(NORMAL_BASE)!
+    const quotes = await fetchBaseMarket(item, prices, index, fetcher)
+    expect(quotes.success?.exalted).toBe(4 * div)
+    expect(quotes.base?.exalted).toBe(8)
+    expect(quotes.base?.total).toBe(3)
+    const baseQuery = fetcher.bodies[1] as { query: { type?: string; filters: { type_filters: { filters: { rarity: { option: string }; ilvl: { min: number } } } } } }
+    expect(baseQuery.query.type).toBe(item.baseType)
+    expect(baseQuery.query.filters.type_filters.filters.rarity).toEqual({ option: 'normal' })
+    expect(baseQuery.query.filters.type_filters.filters.ilvl).toEqual({ min: 81 })
+  })
+})
+
+function mockFetcher(prices: Record<string, { amount: number; currency: string }[]>): TradeFetcher & { calls: string[]; bodies: unknown[] } {
   const calls: string[] = []
   let searchNo = 0
   const bodies: unknown[] = []
   return {
     calls,
+    bodies,
     postJson: async (url, body) => {
       calls.push(url)
       bodies.push(body)

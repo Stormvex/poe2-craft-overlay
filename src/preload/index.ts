@@ -1,6 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Analysis, PriceSnapshot, Settings } from '@shared/types'
 import type { CraftSession } from '@shared/session/craftSession'
+import type { BaseFinderResult } from '@shared/planner/baseFinder'
+
+export type OverlayView = 'home' | 'bases'
 
 const api = {
   getSettings: (): Promise<Settings> => ipcRenderer.invoke('settings:get'),
@@ -14,6 +17,20 @@ const api = {
   startSession: (analysis: Analysis, planId: string): Promise<CraftSession> => ipcRenderer.invoke('session:start', analysis, planId),
   stopSession: (): Promise<CraftSession | null> => ipcRenderer.invoke('session:stop'),
   addSessionCost: (currency: string, amount: number): Promise<CraftSession | null> => ipcRenderer.invoke('session:addCost', currency, amount),
+  getBaseFinder: (): Promise<BaseFinderResult | null> => ipcRenderer.invoke('basefinder:get'),
+  runBaseFinder: (opts: { ilvl: number; force?: boolean }): Promise<BaseFinderResult> => ipcRenderer.invoke('basefinder:run', opts),
+  analyzeBase: (baseType: string, ilvl: number): Promise<Analysis | null> => ipcRenderer.invoke('basefinder:analyze', baseType, ilvl),
+  openBaseBuyLink: (baseType: string, ilvl: number): Promise<string> => ipcRenderer.invoke('basefinder:buy', baseType, ilvl),
+  onBaseFinder: (cb: (r: BaseFinderResult) => void): (() => void) => {
+    const h = (_: unknown, r: BaseFinderResult): void => cb(r)
+    ipcRenderer.on('basefinder:update', h)
+    return () => ipcRenderer.removeListener('basefinder:update', h)
+  },
+  onNavigate: (cb: (view: OverlayView) => void): (() => void) => {
+    const h = (_: unknown, v: OverlayView): void => cb(v)
+    ipcRenderer.on('overlay:navigate', h)
+    return () => ipcRenderer.removeListener('overlay:navigate', h)
+  },
   onLoading: (cb: () => void): (() => void) => {
     const h = (): void => cb()
     ipcRenderer.on('overlay:loading', h)

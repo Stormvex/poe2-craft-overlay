@@ -4,6 +4,7 @@
   "description": "Path of Exile 2 Crafting-Overlay: Item im Spiel markieren, Ctrl+E dr\u00fccken, Schritt-f\u00fcr-Schritt-Craftingplan mit Kosten/Profit erhalten.",
   "main": "./out/main/index.js",
   "author": "MaximilianHannig",
+  "repository": "github:MaximilianHannig/poe2-craft-overlay",
   "license": "MIT",
   "private": true,
   "scripts": {
@@ -14,6 +15,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "dist": "npm run build && electron-builder",
+    "dist:local": "npm run build && electron-builder --win --publish never --config.win.signAndEditExecutable=false",
     "data:modpool": "node scripts/build-modpool.mjs"
   },
   "dependencies": {
@@ -40,7 +42,23 @@
       "resources/**"
     ],
     "win": {
-      "target": "nsis"
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "artifactName": "${productName}-${version}-${os}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable.${ext}"
+    },
+    "publish": {
+      "provider": "github",
+      "releaseType": "release"
     },
     "linux": {
       "target": "AppImage"

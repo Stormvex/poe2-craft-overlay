@@ -62,22 +62,26 @@ function writeClip(text: string): void {
   }
 }
 
+/** Marker written before the copy keystroke so a stale item in the clipboard can never pass as a fresh copy. */
+const SENTINEL = '\u200bpoe2-craft-overlay:awaiting-copy\u200b'
+
 /**
- * Triggers the game's copy and waits until the clipboard contains an item description.
- * Returns null when nothing new arrived within the timeout.
+ * Triggers the game's copy and waits until the clipboard contains a *new* item description.
+ * Returns null when nothing new arrived within the timeout – the previous clipboard content is never
+ * returned, otherwise a failed copy would silently re-analyse the last item.
  */
 export async function grabItemText(advanced: boolean, timeoutMs = 1500): Promise<string | null> {
   const before = readClip()
-  writeClip('')
+  writeClip(SENTINEL)
   await sendCopyKeystroke(advanced)
 
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
     const text = readClip()
-    if (text && text.includes('Rarity:')) return text
+    if (text && text !== SENTINEL && text.includes('Rarity:')) return text
     await sleep(40)
   }
   // Nothing copied (e.g. hotkey pressed outside the game): restore the old clipboard content.
-  if (before) writeClip(before)
-  return before.includes('Rarity:') ? before : null
+  if (readClip() === SENTINEL) writeClip(before)
+  return null
 }

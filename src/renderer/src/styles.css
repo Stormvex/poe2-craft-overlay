@@ -629,3 +629,280 @@ button.link:hover {
 .rejected .plan {
   opacity: 0.8;
 }
+
+/* ---- navigation tabs ---- */
+.tabs {
+  display: flex;
+  gap: 2px;
+  -webkit-app-region: no-drag;
+}
+.tab {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 2px 9px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.tab:hover {
+  color: var(--text);
+  border-color: var(--border);
+}
+.tab.active {
+  color: var(--gold);
+  border-color: var(--border);
+  background: #2b2419;
+}
+.tab:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ---- home page ---- */
+.home,
+.finder {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.card h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  color: var(--gold);
+}
+.card h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  flex: 1;
+}
+.card p {
+  margin: 4px 0;
+}
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.card-sub {
+  color: var(--muted);
+}
+.card-sub .rarity-rare {
+  color: var(--rare);
+}
+.card-sub .rarity-magic {
+  color: var(--magic);
+}
+.card-sub .rarity-unique {
+  color: var(--unique);
+}
+.card .kpis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.card .kpis strong {
+  color: var(--text);
+}
+.card .kpis strong.good {
+  color: var(--good);
+}
+.card .kpis strong.bad {
+  color: var(--bad);
+}
+.card .kpis strong.warn {
+  color: var(--warn);
+}
+.hero .row {
+  margin-top: 8px;
+}
+.paste {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.session-card {
+  border-left: 4px solid var(--gold);
+}
+.session-card.verdict-continue {
+  border-left-color: var(--good);
+}
+.session-card.verdict-off-plan {
+  border-left-color: var(--warn);
+}
+.session-card.verdict-stop-sell,
+.session-card.verdict-bricked {
+  border-left-color: var(--bad);
+}
+.top-bases {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+.link-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto 70px;
+  gap: 8px;
+  width: 100%;
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  padding: 3px 4px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+.link-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+.link-row strong {
+  text-align: right;
+}
+.base-name em {
+  color: var(--muted);
+  font-style: normal;
+  font-size: 11px;
+}
+.badge.muted-badge {
+  background: #3b3124;
+  color: var(--muted);
+}
+
+/* ---- base finder ---- */
+.finder-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+.finder-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.finder-controls label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 5px;
+}
+.finder-controls select {
+  width: auto;
+  min-width: 70px;
+}
+.finder-controls button.primary {
+  margin: 0;
+}
+.spacer {
+  flex: 1;
+}
+.finder-status {
+  margin-top: 6px;
+}
+.bases {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.base {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.base.market {
+  border-left: 3px solid #6fcf97;
+}
+.base.below {
+  opacity: 0.6;
+}
+.base-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.base-head .base-name {
+  flex: 1;
+  font-weight: 600;
+}
+.base-head .rank {
+  color: var(--muted);
+  font-size: 11px;
+  min-width: 16px;
+  text-align: right;
+}
+.base-head .profit.good {
+  color: var(--good);
+}
+.base-head .profit.bad {
+  color: var(--bad);
+}
+.base-route {
+  font-size: 11px;
+  margin: 2px 0 4px 24px;
+}
+.base-numbers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-left: 24px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.base-numbers strong {
+  color: var(--text);
+}
+.base-numbers strong.good {
+  color: var(--good);
+}
+.base-numbers strong.bad {
+  color: var(--bad);
+}
+.base-numbers a {
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px dotted var(--muted);
+}
+.base-numbers a:hover {
+  border-bottom-color: var(--gold);
+}
+.base-numbers em {
+  font-style: normal;
+}
+.base-numbers button.small {
+  padding: 1px 8px;
+}
+button.more {
+  align-self: center;
+}
+
+/* ---- buy links ---- */
+button.buy {
+  color: var(--gold);
+  font-weight: 600;
+}
+.top-bases li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.top-bases .link-row {
+  flex: 1;
+}

@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react'
-import type { Analysis, Settings } from '@shared/types'
+import type { Analysis, PriceSnapshot, Settings } from '@shared/types'
+import type { BaseFinderResult } from '@shared/planner/baseFinder'
+import type { CraftSession } from '@shared/session/craftSession'
 import { ItemHeader } from './components/ItemHeader'
 import { PoolPanel } from './components/PoolPanel'
 import { PlanList } from './components/PlanList'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SessionPanel } from './components/SessionPanel'
+import { HomePage } from './components/HomePage'
+import { BaseFinderPanel } from './components/BaseFinderPanel'
 
 type State =
   | { kind: 'idle' }
@@ -12,18 +16,39 @@ type State =
   | { kind: 'error'; message: string }
   | { kind: 'result'; analysis: Analysis }
 
+type View = 'home' | 'bases' | 'result'
+
 export default function App(): JSX.Element {
   const [state, setState] = useState<State>({ kind: 'idle' })
+  const [view, setView] = useState<View>('home')
   const [settings, setSettings] = useState<Settings | null>(null)
+  const [prices, setPrices] = useState<PriceSnapshot | null>(null)
+  const [session, setSession] = useState<CraftSession | null>(null)
+  const [finder, setFinder] = useState<BaseFinderResult | null>(null)
   const [showSettings, setShowSettings] = useState(false)
-  const [paste, setPaste] = useState('')
 
   useEffect(() => {
     void window.overlay.getSettings().then(setSettings)
+    void window.overlay.getPrices().then(setPrices)
+    void window.overlay.getSession().then(setSession)
+    void window.overlay.getBaseFinder().then(setFinder)
     const offs = [
-      window.overlay.onLoading(() => setState({ kind: 'loading' })),
-      window.overlay.onAnalysis((analysis) => setState({ kind: 'result', analysis })),
-      window.overlay.onError((message) => setState({ kind: 'error', message }))
+      window.overlay.onLoading(() => {
+        setState({ kind: 'loading' })
+        setView('result')
+      }),
+      window.overlay.onAnalysis((analysis) => {
+        setState({ kind: 'result', analysis })
+        setPrices(analysis.prices)
+        setSession(analysis.session ?? null)
+        setView('result')
+      }),
+      window.overlay.onError((message) => {
+        setState({ kind: 'error', message })
+        setView('result')
+      }),
+      window.overlay.onBaseFinder(setFinder),
+      window.overlay.onNavigate((v) => setView(v))
     ]
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') window.overlay.hide()
@@ -35,40 +60,80 @@ export default function App(): JSX.Element {
     }
   }, [])
 
+  const hotkeyLabel = settings?.hotkey.replace('CommandOrControl', 'Ctrl') ?? 'Ctrl+E'
+
   const startSession = async (planId: string): Promise<void> => {
     if (state.kind !== 'result') return
-    const session = await window.overlay.startSession(state.analysis, planId)
-    setState({ kind: 'result', analysis: { ...state.analysis, session, sessionMismatch: undefined } })
+    const next = await window.overlay.startSession(state.analysis, planId)
+    setSession(next)
+    setState({ kind: 'result', analysis: { ...state.analysis, session: next, sessionMismatch: undefined } })
   }
 
   const stopSession = async (): Promise<void> => {
     await window.overlay.stopSession()
+    setSession(null)
     if (state.kind === 'result') setState({ kind: 'result', analysis: { ...state.analysis, session: undefined, sessionMismatch: undefined } })
   }
 
   const addCost = async (currency: string, amount: number): Promise<void> => {
-    const session = await window.overlay.addSessionCost(currency, amount)
-    if (state.kind === 'result' && session) setState({ kind: 'result', analysis: { ...state.analysis, session } })
+    const next = await window.overlay.addSessionCost(currency, amount)
+    if (next) setSession(next)
+    if (state.kind === 'result' && next) setState({ kind: 'result', analysis: { ...state.analysis, session: next } })
   }
 
   const reloadPrices = async (): Promise<void> => {
     // Main re-publishes the analysis of the last hotkey item via onAnalysis once prices are back.
-    const prices = await window.overlay.reloadPrices()
-    if (state.kind === 'result') setState({ kind: 'result', analysis: { ...state.analysis, prices } })
+    const next = await window.overlay.reloadPrices()
+    setPrices(next)
+    if (state.kind === 'result') setState({ kind: 'result', analysis: { ...state.analysis, prices: next } })
   }
 
-  const analyzePaste = async (): Promise<void> => {
-    if (!paste.trim()) return
-    setState({ kind: 'loading' })
-    const analysis = await window.overlay.analyzeText(paste)
-    setState(analysis ? { kind: 'result', analysis } : { kind: 'error', message: 'Text konnte nicht als Item gelesen werden.' })
+  const showAnalysis = (analysis: Analysis | null, errorMessage: string): void => {
+    if (analysis) {
+      setState({ kind: 'result', analysis })
+      setPrices(analysis.prices)
+      setSession(analysis.session ?? null)
+    } else setState({ kind: 'error', message: errorMessage })
+    setView('result')
   }
+
+  const analyzePaste = async (text: string): Promise<void> => {
+    if (!text.trim()) return
+    setState({ kind: 'loading' })
+    setView('result')
+    showAnalysis(await window.overlay.analyzeText(text), 'Text konnte nicht als Item gelesen werden.')
+  }
+
+  const openBasePlan = async (baseType: string, ilvl: number): Promise<void> => {
+    setState({ kind: 'loading' })
+    setView('result')
+    showAnalysis(await window.overlay.analyzeBase(baseType, ilvl), `Base „${baseType}“ nicht in den Spieldaten.`)
+  }
+
+  const runFinder = async (ilvl: number, force: boolean): Promise<void> => {
+    if (settings && settings.baseFinderIlvl !== ilvl) setSettings(await window.overlay.setSettings({ baseFinderIlvl: ilvl as Settings['baseFinderIlvl'] }))
+    setFinder(await window.overlay.runBaseFinder({ ilvl, force }))
+  }
+
+  const lastAnalysis = state.kind === 'result' ? state.analysis : null
+  const activePrices = lastAnalysis?.prices ?? prices
+
+  const tab = (v: View, label: string, disabled = false): JSX.Element => (
+    <button className={`tab${view === v ? ' active' : ''}`} disabled={disabled} onClick={() => setView(v)}>
+      {label}
+    </button>
+  )
 
   return (
     <div className="overlay" style={{ opacity: settings?.overlayOpacity ?? 0.96 }}>
       <header className="titlebar">
         <span className="brand">PoE2 Craft Overlay</span>
-        <span className="hint">{settings?.hotkey.replace('CommandOrControl', 'Ctrl')} · Esc schließt</span>
+        <nav className="tabs">
+          {tab('home', 'Start')}
+          {tab('bases', 'Bases')}
+          {tab('result', 'Item', state.kind === 'idle')}
+        </nav>
+        <span className="hint">{hotkeyLabel} · Esc</span>
         <button className="icon" title="Einstellungen" onClick={() => setShowSettings((v) => !v)}>
           ⚙
         </button>
@@ -86,24 +151,45 @@ export default function App(): JSX.Element {
       )}
 
       <main className="content">
-        {state.kind === 'idle' && (
+        {view === 'home' && (
+          <HomePage
+            hotkeyLabel={hotkeyLabel}
+            settings={settings}
+            prices={activePrices}
+            session={session}
+            lastAnalysis={lastAnalysis}
+            finder={finder}
+            onOpenResult={() => setView('result')}
+            onOpenBases={() => setView('bases')}
+            onAnalyzeText={(t) => void analyzePaste(t)}
+            onStopSession={() => void stopSession()}
+            onReloadPrices={() => void reloadPrices()}
+            onOpenBasePlan={(b, i) => void openBasePlan(b, i)}
+          />
+        )}
+        {view === 'bases' && (
+          <BaseFinderPanel
+            result={finder}
+            prices={activePrices}
+            settings={settings}
+            onRun={(ilvl, force) => void runFinder(ilvl, force)}
+            onOpenPlan={(b, i) => void openBasePlan(b, i)}
+          />
+        )}
+        {view === 'result' && state.kind === 'idle' && (
           <div className="empty">
-            <p>
-              Im Spiel die Maus über ein Item halten und <kbd>{settings?.hotkey.replace('CommandOrControl', 'Ctrl')}</kbd> drücken.
-            </p>
-            <p className="muted">Oder Item-Text (Ctrl+C / Ctrl+Alt+C im Spiel) hier einfügen:</p>
-            <textarea value={paste} onChange={(e) => setPaste(e.target.value)} rows={6} placeholder="Item Class: …" />
-            <button onClick={() => void analyzePaste()}>Analysieren</button>
+            <p>Noch kein Item analysiert.</p>
+            <button onClick={() => setView('home')}>Zur Startseite</button>
           </div>
         )}
-        {state.kind === 'loading' && <div className="empty">Lese Item & Preise …</div>}
-        {state.kind === 'error' && (
+        {view === 'result' && state.kind === 'loading' && <div className="empty">Lese Item & Preise …</div>}
+        {view === 'result' && state.kind === 'error' && (
           <div className="empty error">
             <p>{state.message}</p>
-            <button onClick={() => setState({ kind: 'idle' })}>Zurück</button>
+            <button onClick={() => setView('home')}>Zur Startseite</button>
           </div>
         )}
-        {state.kind === 'result' && (
+        {view === 'result' && state.kind === 'result' && (
           <>
             {state.analysis.sessionMismatch && (
               <div className="session-mismatch">
@@ -119,18 +205,18 @@ export default function App(): JSX.Element {
         )}
       </main>
 
-      {state.kind === 'result' && (
+      {activePrices && (
         <footer className="statusbar">
           <span>
-            Preise: {state.analysis.prices.source === 'poe2scout' ? 'poe2scout' : <span className="warn">Offline-Fallback</span>} · Liga {state.analysis.prices.league} · 1 div ≈{' '}
-            {Math.round(state.analysis.prices.divineInExalted)} ex
+            Preise: {activePrices.source === 'poe2scout' ? 'poe2scout' : <span className="warn">Offline-Fallback</span>} · Liga {activePrices.league} · 1 div ≈{' '}
+            {Math.round(activePrices.divineInExalted)} ex
           </span>
-          {state.analysis.prices.source !== 'poe2scout' && (
-            <button className="link" onClick={() => void reloadPrices()} title={state.analysis.prices.error ?? 'poe2scout nicht erreichbar'}>
+          {activePrices.source !== 'poe2scout' && (
+            <button className="link" onClick={() => void reloadPrices()} title={activePrices.error ?? 'poe2scout nicht erreichbar'}>
               ↻ neu laden
             </button>
           )}
-          {state.analysis.prices.error && <div className="statusbar-error">poe2scout: {state.analysis.prices.error}</div>}
+          {activePrices.error && <div className="statusbar-error">poe2scout: {activePrices.error}</div>}
         </footer>
       )}
     </div>

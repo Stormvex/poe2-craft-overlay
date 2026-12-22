@@ -125,6 +125,8 @@ export interface Settings {
   useTrade: boolean
   /** Optional POESESSID cookie – raises the trade API rate limit, never leaves the machine */
   poesessid?: string
+  /** Item level the base finder assumes for the white bases it evaluates */
+  baseFinderIlvl?: 79 | 81 | 82
   /** @deprecated kept for old settings files */
   minProfitExalted?: number
 }
@@ -134,5 +136,6 @@ export const DEFAULT_SETTINGS: Settings = {
   league: 'auto',
   overlayOpacity: 0.96,
   targetProfitDivine: 1,
-  useTrade: true
+  useTrade: true,
+  baseFinderIlvl: 82
 }

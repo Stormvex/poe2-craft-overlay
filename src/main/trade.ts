@@ -2,7 +2,20 @@ import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import type { ParsedItem, PriceSnapshot, Settings } from '@shared/types'
-import { TRADE_BASE, buildStatIndex, fetchMarket, marketRelevant, type MarketData, type StatIndex, type TradeFetcher } from '@shared/prices/tradeApi'
+import {
+  TRADE_BASE,
+  buildQuery,
+  buildStatIndex,
+  fetchBaseMarket,
+  fetchMarket,
+  marketRelevant,
+  searchUrl,
+  whiteBaseSearchUrl,
+  type BaseMarketQuotes,
+  type MarketData,
+  type StatIndex,
+  type TradeFetcher
+} from '@shared/prices/tradeApi'
 
 const USER_AGENT = 'poe2-craft-overlay/0.1 (github.com/MaximilianHannig/poe2-craft-overlay)'
 const STATS_TTL_MS = 24 * 60 * 60 * 1000
@@ -47,12 +60,24 @@ async function request(cfg: Settings, url: string, init: RequestInit): Promise<u
       throw new Error(`Trade-API Rate-Limit – ${retry}s Pause`)
     }
     if (res.status === 403) throw new Error('Trade-API verweigert (403) – ggf. POESESSID in den Einstellungen eintragen')
-    if (!res.ok) throw new Error(`Trade-API HTTP ${res.status}`)
+    if (!res.ok) {
+      const detail = await apiErrorMessage(res)
+      throw new Error(`Trade-API HTTP ${res.status}${detail ? `: ${detail}` : ''}`)
+    }
     return res.json()
   })
 }
 
-function fetcherFor(cfg: Settings): TradeFetcher {
+async function apiErrorMessage(res: Response): Promise<string | undefined> {
+  try {
+    const body = (await res.json()) as { error?: { message?: string } }
+    return body?.error?.message
+  } catch {
+    return undefined
+  }
+}
+
+export function fetcherFor(cfg: Settings): TradeFetcher {
   return {
     getJson: (url) => request(cfg, url, { method: 'GET' }),
     postJson: (url, body) => request(cfg, url, { method: 'POST', body: JSON.stringify(body) })
@@ -63,7 +88,7 @@ function fetcherFor(cfg: Settings): TradeFetcher {
 
 let statIndex: StatIndex | null = null
 
-async function getStatIndex(cfg: Settings): Promise<StatIndex> {
+export async function getStatIndex(cfg: Settings): Promise<StatIndex> {
   if (statIndex && Date.now() - statIndex.fetchedAt < STATS_TTL_MS) return statIndex
   try {
     if (existsSync(statsFile())) {
@@ -113,5 +138,43 @@ export async function getMarket(item: ParsedItem, prices: PriceSnapshot, cfg: Se
   } catch (err) {
     console.error('[trade] market lookup failed', err)
     return { league: prices.league, fetchedAt: Date.now(), error: String((err as Error)?.message ?? err) }
+  }
+}
+
+const baseQuoteCache = new Map<string, { fetchedAt: number; quotes: BaseMarketQuotes }>()
+
+/** Base finder quotes (white base price + finished item price); throws on API errors so the caller can mark the row. */
+export async function getBaseMarket(item: ParsedItem, prices: PriceSnapshot, cfg: Settings): Promise<BaseMarketQuotes> {
+  const key = `${prices.league}::${item.baseType}::${item.itemLevel}`
+  const cached = baseQuoteCache.get(key)
+  if (cached && Date.now() - cached.fetchedAt < QUOTE_TTL_MS) return cached.quotes
+  const index = await getStatIndex(cfg)
+  const quotes = await fetchBaseMarket(item, prices, index, fetcherFor(cfg))
+  baseQuoteCache.set(key, { fetchedAt: Date.now(), quotes })
+  if (quotes.base?.url) buyLinkCache.set(key, { fetchedAt: Date.now(), url: quotes.base.url })
+  return quotes
+}
+
+const BUY_LINK_TTL_MS = 30 * 60 * 1000
+const buyLinkCache = new Map<string, { fetchedAt: number; url: string }>()
+
+/**
+ * Buy link for a white base. The trade2 site does not reliably hydrate all filters from a `?q=` URL, so the
+ * search is created via the API and the resulting search-id URL is opened. Falls back to the `?q=` link on error.
+ */
+export async function getWhiteBaseBuyUrl(baseType: string, ilvl: number, league: string, cfg: Settings): Promise<string> {
+  const key = `${league}::${baseType}::${ilvl}`
+  const cached = buyLinkCache.get(key)
+  if (cached && Date.now() - cached.fetchedAt < BUY_LINK_TTL_MS) return cached.url
+  try {
+    const query = buildQuery({ baseType, ilvlMin: ilvl, stats: [], rarity: 'normal' })
+    const search = (await fetcherFor(cfg).postJson(`${TRADE_BASE}/search/poe2/${encodeURIComponent(league)}`, query)) as { id?: string }
+    if (!search?.id) throw new Error('Trade-Suche ohne Ergebnis-ID')
+    const url = searchUrl(league, search.id)
+    buyLinkCache.set(key, { fetchedAt: Date.now(), url })
+    return url
+  } catch (err) {
+    console.error('[trade] buy link search failed', err)
+    return whiteBaseSearchUrl(league, baseType, ilvl)
   }
 }

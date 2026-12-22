@@ -8,8 +8,9 @@ import { SCOUT_HEADERS, fetchLeagues, getPrices, parseJsonResponse, setPriceFetc
 import { grabItemText } from './clipboard'
 import { addManualCost, advanceSession, matchesSession, startSession, type CraftSession } from '@shared/session/craftSession'
 import { loadSession, saveSession } from './sessionStore'
-import { getMarket } from './trade'
+import { getMarket, getWhiteBaseBuyUrl } from './trade'
 import type { MarketData } from '@shared/prices/tradeApi'
+import { analyzeBase, getBaseFinder, runBaseFinder } from './baseFinder'
 
 let overlay: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -198,7 +199,20 @@ function createTray(): void {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: `Hotkey: ${settings().hotkey}`, enabled: false },
-      { label: 'Overlay anzeigen', click: () => showOverlayNearCursor() },
+      {
+        label: 'Startseite anzeigen',
+        click: () => {
+          showOverlayNearCursor()
+          send('overlay:navigate', 'home')
+        }
+      },
+      {
+        label: 'Base-Finder öffnen',
+        click: () => {
+          showOverlayNearCursor()
+          send('overlay:navigate', 'bases')
+        }
+      },
       { label: 'Preise neu laden', click: () => void getPrices(settings().league, true) },
       { type: 'separator' },
       { label: 'Beenden', click: () => app.quit() }
@@ -252,6 +266,25 @@ ipcMain.handle('session:addCost', async (_e, currency: string, amount: number) =
 })
 ipcMain.on('overlay:hide', () => {
   if (overlay && !overlay.isDestroyed()) overlay.hide()
+})
+ipcMain.handle('basefinder:get', () => getBaseFinder())
+ipcMain.handle('basefinder:run', async (_e, opts: { ilvl: number; force?: boolean }) => {
+  const cfg = settings()
+  const prices = await getPrices(cfg.league)
+  return runBaseFinder(opts, prices, cfg, (r) => send('basefinder:update', r))
+})
+ipcMain.handle('basefinder:buy', async (_e, baseType: string, ilvl: number) => {
+  const cfg = settings()
+  const url = await getWhiteBaseBuyUrl(baseType, ilvl, cfg.league, cfg)
+  await shell.openExternal(url)
+  return url
+})
+ipcMain.handle('basefinder:analyze', async (_e, baseType: string, ilvl: number) => {
+  const cfg = settings()
+  const prices = await getPrices(cfg.league)
+  const analysis = await analyzeBase(baseType, ilvl, prices, cfg)
+  if (analysis && session && session.status === 'active') analysis.sessionMismatch = { planTitle: session.planTitle, baseType: session.baseType }
+  return analysis
 })
 
 app.whenReady().then(() => {

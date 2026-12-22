@@ -1,5 +1,6 @@
 import type { ParsedItem, ParsedMod, PriceSnapshot } from '../types'
 import { explicitMods, slotOf, strongMods, type Slot } from '../planner/valuation'
+import { findBase } from '../planner/modpool'
 
 /**
  * Official trade site (pathofexile.com/trade2) as a price source for *items*.
@@ -129,11 +130,17 @@ export function modValue(text: string): number {
 
 // ---------------------------------------------------------------- queries
 
-export function buildQuery(opts: { baseType?: string; ilvlMin?: number; stats: StatFilter[]; equipment?: Record<string, { min?: number }> }): TradeQuery {
+export function buildQuery(opts: {
+  baseType?: string
+  ilvlMin?: number
+  stats: StatFilter[]
+  equipment?: Record<string, { min?: number }>
+  rarity?: 'nonunique' | 'normal'
+}): TradeQuery {
   // PoE2 keeps the item level under type_filters (unlike PoE1). Unpriced listings are filtered client-side
   // because the trade2 sale_type options are not reliably documented.
   const filters: TradeQuery['query']['filters'] = {
-    type_filters: { filters: { rarity: { option: 'nonunique' }, ...(opts.ilvlMin ? { ilvl: { min: opts.ilvlMin } } : {}) } },
+    type_filters: { filters: { rarity: { option: opts.rarity ?? 'nonunique' }, ...(opts.ilvlMin ? { ilvl: { min: opts.ilvlMin } } : {}) } },
     misc_filters: { filters: { corrupted: { option: 'false' }, mirrored: { option: 'false' } } }
   }
   if (opts.equipment && Object.keys(opts.equipment).length) filters.equipment_filters = { filters: opts.equipment }
@@ -265,12 +272,14 @@ export function listingPriceInExalted(price: { amount?: number; currency?: strin
 /**
  * Conservative price from the cheapest listings: the two cheapest are ignored (typical price fixing /
  * instant-sold bait), then the next listing counts. With very few listings the median is used.
+ * `mode: 'buy'` answers "what do I pay for one" instead: the second-cheapest listing (the cheapest is often gone).
  */
-export function quoteFromPrices(sample: number[], total: number, label: string, url: string): MarketQuote | undefined {
+export function quoteFromPrices(sample: number[], total: number, label: string, url: string, mode: 'sell' | 'buy' = 'sell'): MarketQuote | undefined {
   const sorted = [...sample].filter((p) => p > 0).sort((a, b) => a - b)
   if (!sorted.length) return undefined
   let exalted: number
-  if (sorted.length >= 5) exalted = sorted[2]
+  if (mode === 'buy') exalted = sorted[Math.min(1, sorted.length - 1)]
+  else if (sorted.length >= 5) exalted = sorted[2]
   else exalted = sorted[Math.floor((sorted.length - 1) / 2)]
   return { exalted, total, sample: sorted, label, url }
 }
@@ -279,7 +288,24 @@ export function searchUrl(league: string, id: string): string {
   return `https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}/${id}`
 }
 
-export async function fetchQuote(fetcher: TradeFetcher, league: string, query: TradeQuery, prices: PriceSnapshot, label: string): Promise<MarketQuote | undefined> {
+/** Link that opens the trade site with the query pre-filled – needs no API call and never expires like search ids do. */
+export function querySearchUrl(league: string, query: TradeQuery): string {
+  return `https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}?q=${encodeURIComponent(JSON.stringify(query))}`
+}
+
+/** Buy link for a white base at the given item level or higher. */
+export function whiteBaseSearchUrl(league: string, baseType: string, ilvl: number): string {
+  return querySearchUrl(league, buildQuery({ baseType, ilvlMin: ilvl, stats: [], rarity: 'normal' }))
+}
+
+export async function fetchQuote(
+  fetcher: TradeFetcher,
+  league: string,
+  query: TradeQuery,
+  prices: PriceSnapshot,
+  label: string,
+  mode: 'sell' | 'buy' = 'sell'
+): Promise<MarketQuote | undefined> {
   const search = (await fetcher.postJson(`${TRADE_BASE}/search/poe2/${encodeURIComponent(league)}`, query)) as {
     id?: string
     total?: number
@@ -295,7 +321,7 @@ export async function fetchQuote(fetcher: TradeFetcher, league: string, query: T
   const sample = (fetched?.result ?? [])
     .map((r) => listingPriceInExalted(r?.listing?.price, prices))
     .filter((p): p is number => p !== undefined)
-  return quoteFromPrices(sample, search.total ?? ids.length, label, url) ?? { exalted: 0, total: search.total ?? 0, sample: [], label, url }
+  return quoteFromPrices(sample, search.total ?? ids.length, label, url, mode) ?? { exalted: 0, total: search.total ?? 0, sample: [], label, url }
 }
 
 /** True when a market lookup makes sense for this item at all. */
@@ -303,23 +329,60 @@ export function marketRelevant(item: ParsedItem): boolean {
   return item.rarity !== 'Unique' && item.rarity !== 'Currency' && item.rarity !== 'Gem' && !item.unidentified && slotOf(item) !== 'other'
 }
 
+/**
+ * Base type as the trade API expects it. The parsed `baseType` is the raw header line, which for Magic items is
+ * the full name ("Prime Vaal Greaves of the Walrus") and for quality items may carry a "Superior " prefix – the
+ * API answers both with HTTP 400 "Unknown item base type".
+ */
+export function tradeBaseType(item: Pick<ParsedItem, 'itemClass' | 'baseType' | 'name' | 'rarity'>): string {
+  const known = findBase(item)?.baseType
+  if (known) return known
+  return item.baseType.replace(/^Superior\s+/i, '').trim()
+}
+
 export async function fetchMarket(item: ParsedItem, prices: PriceSnapshot, index: StatIndex, fetcher: TradeFetcher): Promise<MarketData> {
   const league = prices.league
   const data: MarketData = { league, fetchedAt: Date.now() }
   const ilvlMin = Math.max(1, Math.min(item.itemLevel, 82) - 2)
+  const baseType = tradeBaseType(item)
 
   const spec = targetSpec(item, index)
   if (!spec.missing.length && (spec.stats.length || spec.equipment)) {
-    const q = buildQuery({ baseType: item.baseType, ilvlMin, stats: spec.stats, equipment: spec.equipment })
+    const q = buildQuery({ baseType, ilvlMin, stats: spec.stats, equipment: spec.equipment })
     data.success = await fetchQuote(fetcher, league, q, prices, `Ziel: ${spec.label}`)
   }
 
   if (item.rarity === 'Rare' || item.rarity === 'Magic') {
     const cur = currentFilters(item, index)
     if (cur.stats.length) {
-      const q = buildQuery({ baseType: item.baseType, ilvlMin, stats: cur.stats })
+      const q = buildQuery({ baseType, ilvlMin, stats: cur.stats })
       data.current = await fetchQuote(fetcher, league, q, prices, cur.label)
     }
   }
   return data
+}
+
+export interface BaseMarketQuotes {
+  base?: MarketQuote
+  success?: MarketQuote
+}
+
+/**
+ * Market data for the base finder: what a white base of this type costs (buy price) and what the finished
+ * target archetype sells for. `item` is a synthetic Normal item of the base at the wanted item level.
+ */
+export async function fetchBaseMarket(item: ParsedItem, prices: PriceSnapshot, index: StatIndex, fetcher: TradeFetcher): Promise<BaseMarketQuotes> {
+  const league = prices.league
+  const baseType = tradeBaseType(item)
+  const out: BaseMarketQuotes = {}
+
+  const spec = targetSpec(item, index)
+  if (!spec.missing.length && (spec.stats.length || spec.equipment)) {
+    const q = buildQuery({ baseType, ilvlMin: Math.max(1, Math.min(item.itemLevel, 82) - 2), stats: spec.stats, equipment: spec.equipment })
+    out.success = await fetchQuote(fetcher, league, q, prices, `Ziel: ${spec.label}`)
+  }
+
+  const baseQuery = buildQuery({ baseType, ilvlMin: item.itemLevel, stats: [], rarity: 'normal' })
+  out.base = await fetchQuote(fetcher, league, baseQuery, prices, `Weiße ${baseType} ilvl ${item.itemLevel}+`, 'buy')
+  return out
 }

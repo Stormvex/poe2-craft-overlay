@@ -120,6 +120,17 @@ export function findBase(item: Pick<ParsedItem, 'itemClass' | 'baseType' | 'name
   return { itemClass: info.itemClass, baseType: hit, dropLevel: info.dropLevel, group: info.group }
 }
 
+export interface KnownBase {
+  itemClass: string
+  baseType: string
+  dropLevel: number
+}
+
+/** Every base in the game data with its class and drop level (used by the base finder). */
+export function allBases(): KnownBase[] {
+  return Array.from(baseIndex.entries()).map(([baseType, info]) => ({ itemClass: info.itemClass, baseType, dropLevel: info.dropLevel }))
+}
+
 const poolCache = new WeakMap<RawGroup, { prefix: PoolMod[]; suffix: PoolMod[] }>()
 
 function buildSide(group: RawGroup, side: Side): PoolMod[] {

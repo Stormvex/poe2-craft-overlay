@@ -18,6 +18,41 @@ Funktioniert wie PoE Overlay / Awakened PoE Trade: der Hotkey sendet `Ctrl+Alt+C
 - **Echte Item-Preise von pathofexile.com/trade2**: pro Item werden zwei Suchen gestellt – „vergleichbar jetzt“ (gleiche Base, die eigenen Keeper-Mods) und „fertig gecraftet“ (Ziel-Archetyp des Slots, z. B. Leben + Ele-Res gesamt + Movement Speed, bei Waffen pDPS). Darauf werden Wert jetzt, Wert bei Erfolg und Profit kalibriert; Links öffnen die Suche im Browser
 - Einstellungen: Hotkey, Liga, **Zielprofit (Divine)**, Trade-Preise an/aus, optional POESESSID, Deckkraft
 - Item-Text kann auch manuell ins Overlay eingefügt werden
+- **Startseite** mit Tab-Navigation (Start · Bases · Item): Preis-Status, aktive Session, letztes Item, Top-Bases, Paste-Box
+- **Base-Finder**: schlägt weiße Endgame-Bases vor, die sich aktuell zum Craften lohnen (siehe unten)
+
+## Startseite
+
+Beim Öffnen (Tray → „Startseite anzeigen“ oder Tab „Start“) zeigt das Overlay:
+
+- **Item bewerten** – Hotkey-Hinweis und aufklappbare Paste-Box für Item-Text
+- **Aktive Craft-Session** – Plan, Base, Schritt, investierte Currency, Bilanz, letzte Entscheidung
+- **Letztes Item** – Wert, beste Route, EV-Profit; „Öffnen“ springt zurück in die Analyse
+- **Profitable Bases** – die drei besten Treffer des letzten Base-Finder-Laufs (Klick öffnet den Plan)
+- **Status** – Preisquelle, Liga, Divine-Kurs, Trade-Preise, Zielprofit
+
+Der Hotkey wechselt automatisch in den Tab „Item“; Esc schließt wie gehabt.
+
+## Base-Finder
+
+Tab „Bases“ (oder Tray → „Base-Finder öffnen“). Beantwortet die Frage „welche weiße Base soll ich kaufen/craften?“:
+
+1. **Heuristik sofort**: Jede Endgame-Base aus der Mod-Datenbank (Drop-Level 65+, Schmuck 50+) wird als weißes Item mit
+   wählbarem ilvl (79/81/82) durch den normalen Planer geschickt (Essenz-Route: Transmute/Aug → Essenz → Exalt-Slams bzw.
+   Whittling). Ergebnis: Kosten, Trefferchance, Wert bei Erfolg, EV-Profit – sortiert nach EV.
+2. **Markt-Kalibrierung**: Die besten 5 Bases pro Slot (Waffe/Rüstung/Schmuck) werden nacheinander gegen die Trade-API
+   geprüft – **Kaufpreis der weißen Base** (rarity normal, ilvl ≥ gewählt, zweitgünstigstes Listing) und **Preis des
+   fertigen Items** (Ziel-Archetyp des Slots). Der Planer wird auf den Fertig-Preis kalibriert, der Base-Kaufpreis vom
+   Profit abgezogen. Zeilen mit Badge „Markt“ sind kalibriert, „Heuristik“ nicht (noch nicht dran oder keine Listings).
+3. Ergebnisse werden live nachgereicht und **1 h gecacht** (pro Liga/ilvl/Zielprofit, `base-finder.json` im
+   userData-Ordner); „↻“ erzwingt eine neue Abfrage. Anonym dauert die Kalibrierung ca. 2 Minuten (Rate-Limit), mit
+   POESESSID schneller. Mit ausgeschalteten Trade-Preisen bleibt es bei der Heuristik.
+4. Filter: Slot, „≥ Ziel“ (nur Bases, deren Profit bei Erfolg den Zielprofit erreicht). „Plan“ öffnet die komplette
+   Schritt-für-Schritt-Analyse der Base in der Item-Ansicht.    **„Kaufen ↗“** legt für jede Base per Trade-API die passende Suche an (weiße Base, ilvl ≥ gewählt, online,
+      nach Preis sortiert) und öffnet sie im Browser.
+
+Bases derselben Mod-Pool-Gruppe sind heuristisch gleichwertig (Tie-Break Drop-Level) – erst die Marktdaten trennen z. B.
+Utzaal Cuirass von Warlord Cuirass. Die Trade-Links in den Spalten „Base“ und „Erfolg“ öffnen die jeweilige Suche.
 
 ## Interaktive Craft-Session
 
@@ -43,16 +78,38 @@ npm install
 npm run dev      # Entwicklung (Overlay öffnet sofort)
 npm run build    # Produktionsbuild nach out/
 npm start        # gebaute App starten
-npm run dist     # Installer (Windows NSIS / Linux AppImage)
+npm run dist     # Installer + portable EXE (Windows) / AppImage (Linux) nach dist/
 ```
 
 Windows wird für das Keystroke-Senden per PowerShell `SendKeys` unterstützt, Linux per `xdotool`, macOS per AppleScript.
 Der Hotkey ist ein [Electron-Accelerator](https://www.electronjs.org/docs/latest/api/accelerator) (Standard `CommandOrControl+E`).
 
+## Weitergabe als EXE / Release
+
+`npm run dist` erzeugt unter Windows zwei Dateien in `dist/`:
+
+- `PoE2 Craft Overlay-Setup-<version>.exe` – Installer (Installationsordner wählbar)
+- `PoE2 Craft Overlay-<version>-portable.exe` – läuft ohne Installation
+
+Bricht der lokale Build mit `Cannot create symbolic link` ab, fehlen electron-builder Symlink-Rechte zum Entpacken
+des Signing-Toolkits. Entweder den Windows-**Entwicklermodus** aktivieren (bzw. als Admin bauen) oder
+`npm run dist:local` verwenden – dann wird das Bearbeiten/Signieren der EXE übersprungen (nur Icon/Versionsinfo fehlen).
+
+**Automatischer Release über GitHub Actions** (`.github/workflows/release.yml`): Ein Tag `v*` pusht den Build und
+hängt Installer + portable EXE an das GitHub-Release des Tags:
+
+```bash
+npm version 0.2.0        # setzt package.json-Version und legt Tag v0.2.0 an
+git push --follow-tags
+```
+
+Über „Run workflow“ lässt sich der Build auch manuell starten; die EXEs liegen dann als Artefakt `windows-build` am Lauf.
+Die EXE ist nicht code-signiert – Windows SmartScreen zeigt beim ersten Start „Weitere Informationen → Trotzdem ausführen“.
+
 ## Tests
 
 ```bash
-npm test          # vitest: Parser, Planer, Preis-Client, Trade-API, Session
+npm test          # vitest: Parser, Planer, Base-Finder, Preis-Client, Trade-API, Session
 npm run typecheck
 ```
 
@@ -91,10 +148,10 @@ Für Rares auf unbekannten Bases ist die Advanced-Beschreibung (Ctrl+Alt+C) Pfli
 ## Projektstruktur
 
 ```
-src/main        Electron-Hauptprozess (Hotkey, Clipboard, Overlay, Settings, Trade-API-Client mit Rate-Limit)
+src/main        Electron-Hauptprozess (Hotkey, Clipboard, Overlay, Settings, Trade-API-Client mit Rate-Limit, Base-Finder-Lauf + Cache)
 src/preload     IPC-Bridge
-src/renderer    React-UI
-src/shared      Parser, Planer, Mod-Datenbank (modpool), Craft-Session, Preis-Clients (poe2scout, trade2-Queries) – plattformunabhängig, getestet
+src/renderer    React-UI (Startseite, Base-Finder, Item-Analyse, Session)
+src/shared      Parser, Planer, Base-Finder-Ranking, Mod-Datenbank (modpool), Craft-Session, Preis-Clients (poe2scout, trade2-Queries) – plattformunabhängig, getestet
 scripts         build-modpool.mjs – generiert src/shared/data/modpool.json aus RePoE-Daten
 tests           vitest
 ```
