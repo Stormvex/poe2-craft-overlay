@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "description": "Path of Exile 2 Crafting-Overlay: Item im Spiel markieren, Ctrl+E dr\u00fccken, Schritt-f\u00fcr-Schritt-Craftingplan mit Kosten/Profit erhalten.",
   "main": "./out/main/index.js",
-  "author": "MaximilianHannig",
-  "repository": "github:MaximilianHannig/poe2-craft-overlay",
+  "author": "Stormvex",
+  "repository": "github:Stormvex/poe2-craft-overlay",
   "license": "MIT",
   "private": true,
   "scripts": {

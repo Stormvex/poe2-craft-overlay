@@ -154,7 +154,7 @@ interface ScoutPage {
 export type Fetcher = (url: string) => Promise<unknown>
 
 export const SCOUT_HEADERS = {
-  'User-Agent': 'poe2-craft-overlay/0.1 (github.com/MaximilianHannig/poe2-craft-overlay)',
+  'User-Agent': 'poe2-craft-overlay/0.1 (github.com/Stormvex/poe2-craft-overlay)',
   Accept: 'application/json'
 }
 

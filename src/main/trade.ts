@@ -17,7 +17,7 @@ import {
   type TradeFetcher
 } from '@shared/prices/tradeApi'
 
-const USER_AGENT = 'poe2-craft-overlay/0.1 (github.com/MaximilianHannig/poe2-craft-overlay)'
+const USER_AGENT = 'poe2-craft-overlay/0.1 (github.com/Stormvex/poe2-craft-overlay)'
 const STATS_TTL_MS = 24 * 60 * 60 * 1000
 const QUOTE_TTL_MS = 10 * 60 * 1000
 // anonymous limits observed: 5 searches / 10 s, 12 fetches / 4 s – one lookup is 2 searches + 2 fetches
