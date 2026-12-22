@@ -215,7 +215,7 @@ ipcMain.handle('settings:set', (_e, patch: Partial<Settings>) => {
 ipcMain.handle('prices:get', (_e, force?: boolean) => getPrices(settings().league, force))
 ipcMain.handle('leagues:get', async () => {
   try {
-    return (await fetchLeagues()).map((l) => l.value)
+    return (await fetchLeagues()).leagues.map((l) => l.value)
   } catch {
     return []
   }

@@ -7,6 +7,7 @@ describe('poe2scout client', () => {
       'Rise of the Abyssal'
     )
     expect(pickCurrentLeague([{ value: 'Standard' }])).toBe('Standard')
+    expect(pickCurrentLeague([{ value: 'Old Season', isCurrent: false }, { value: 'New Season', isCurrent: true }])).toBe('New Season')
     expect(pickCurrentLeague([])).toBe('Standard')
   })
 
@@ -14,9 +15,9 @@ describe('poe2scout client', () => {
     const calls: string[] = []
     const fetcher = async (url: string): Promise<unknown> => {
       calls.push(url)
-      if (url.endsWith('/leagues')) return [{ value: 'Standard' }, { value: 'Season X', divinePrice: 210 }]
-      if (url.includes('/items/currency/currency'))
-        return { currentPage: 1, pages: 1, items: [{ apiId: 'chaos', text: 'Chaos Orb', currentPrice: 7.5 }, { apiId: 'annul', text: 'Orb of Annulment', priceLogs: [null, { price: 33 }] }] }
+      if (url.endsWith('/Leagues')) return [{ Value: 'Standard' }, { Value: 'Season X', DivinePrice: 210 }]
+      if (url.includes('/Leagues/Season%20X/Currencies/ByCategory?category=currency'))
+        return { CurrentPage: 1, Pages: 1, Items: [{ ApiId: 'chaos', Text: 'Chaos Orb', CurrentPrice: 7.5 }, { ApiId: 'annul', Text: 'Orb of Annulment', PriceLogs: [null, { Price: 33 }] }] }
       return { currentPage: 1, pages: 1, items: [] }
     }
     const snap = await fetchPrices('auto', fetcher)
@@ -27,13 +28,14 @@ describe('poe2scout client', () => {
     expect(snap.prices['divine-orb'].exalted).toBe(210)
     expect(snap.prices['exalted-orb'].exalted).toBe(1)
     expect(snap.prices['omen-of-whittling'].exalted).toBeGreaterThan(0)
-    expect(calls.some((u) => u.includes('league=Season%20X'))).toBe(true)
+    expect(calls.some((u) => u.includes('/Leagues/Season%20X/'))).toBe(true)
+    expect(calls.some((u) => u.includes('poe2scout.com/api/'))).toBe(false)
   })
 
   it('tolerates a single broken category and reports it instead of failing everything', async () => {
     const fetcher = async (url: string): Promise<unknown> => {
-      if (url.endsWith('/leagues')) return [{ value: 'Season X', divinePrice: 300 }]
-      if (url.includes('/items/currency/currency')) return { items: [{ apiId: 'chaos', currentPrice: 9 }] }
+      if (url.endsWith('/Leagues')) return [{ value: 'Season X', divinePrice: 300 }]
+      if (url.includes('category=currency')) return { items: [{ apiId: 'chaos', currentPrice: 9 }] }
       throw new Error('HTTP 404 for ' + url)
     }
     const snap = await fetchPrices('auto', fetcher)
@@ -45,9 +47,21 @@ describe('poe2scout client', () => {
 
   it('fails when no currency prices at all come back (league renamed, blocked)', async () => {
     const fetcher = async (url: string): Promise<unknown> => {
-      if (url.endsWith('/leagues')) return [{ value: 'Season X' }]
+      if (url.endsWith('/Leagues')) return [{ value: 'Season X' }]
       throw new Error('HTTP 403')
     }
     await expect(fetchPrices('auto', fetcher)).rejects.toThrow(/403/)
+  })
+
+  it('falls back to the legacy proxy host when the API host is down', async () => {
+    const fetcher = async (url: string): Promise<unknown> => {
+      if (url.startsWith('https://api.poe2scout.com')) throw new Error('getaddrinfo ENOTFOUND')
+      if (url.endsWith('/api/leagues')) return [{ value: 'Season X', divinePrice: 250 }]
+      if (url.includes('/api/items/currency/currency?league=Season%20X')) return { items: [{ apiId: 'chaos', currentPrice: 5 }] }
+      return { items: [] }
+    }
+    const snap = await fetchPrices('auto', fetcher)
+    expect(snap.prices['chaos-orb'].exalted).toBe(5)
+    expect(snap.divineInExalted).toBe(250)
   })
 })

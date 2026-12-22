@@ -1,6 +1,39 @@
 import type { CurrencyPrice, PriceSnapshot } from '../types'
 
-export const POE2SCOUT_BASE = 'https://poe2scout.com/api'
+export const POE2SCOUT_BASE = 'https://api.poe2scout.com/poe2'
+/** Old proxy path – kept as fallback should the dedicated API host be unavailable. */
+export const POE2SCOUT_LEGACY_BASE = 'https://poe2scout.com/api'
+
+export interface ScoutEndpoints {
+  base: string
+  leagues: () => string
+  currencies: (league: string, category: string, page: number) => string
+}
+
+export const ENDPOINTS: ScoutEndpoints[] = [
+  {
+    base: POE2SCOUT_BASE,
+    leagues: () => `${POE2SCOUT_BASE}/Leagues`,
+    currencies: (league, category, page) =>
+      `${POE2SCOUT_BASE}/Leagues/${encodeURIComponent(league)}/Currencies/ByCategory?category=${category}&page=${page}&perPage=100`
+  },
+  {
+    base: POE2SCOUT_LEGACY_BASE,
+    leagues: () => `${POE2SCOUT_LEGACY_BASE}/leagues`,
+    currencies: (league, category, page) => `${POE2SCOUT_LEGACY_BASE}/items/currency/${category}?league=${encodeURIComponent(league)}&page=${page}&perPage=100`
+  }
+]
+
+/** The API is ASP.NET – depending on deployment the JSON keys are camelCase or PascalCase. Normalise to camelCase. */
+export function camel<T>(value: unknown): T {
+  if (Array.isArray(value)) return value.map(camel) as unknown as T
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k.charAt(0).toLowerCase() + k.slice(1)] = camel(v)
+    return out as T
+  }
+  return value as T
+}
 const CACHE_TTL_MS = 15 * 60 * 1000
 
 /** Canonical currency ids used by the planner, mapped to display names and poe2scout apiIds. */
@@ -100,6 +133,8 @@ export function fallbackSnapshot(league = 'Standard'): PriceSnapshot {
 
 export interface Poe2ScoutLeague {
   value: string
+  shortName?: string
+  isCurrent?: boolean
   divinePrice?: number
 }
 
@@ -125,11 +160,12 @@ export const SCOUT_HEADERS = {
 
 export async function parseJsonResponse(res: { ok: boolean; status: number; text: () => Promise<string> }, url: string): Promise<unknown> {
   const body = await res.text()
-  if (!res.ok) throw new Error(`HTTP ${res.status} für ${url.replace(POE2SCOUT_BASE, '')}${res.status === 403 ? ' (Bot-Schutz?)' : ''}`)
+  const short = url.replace(/^https?:\/\/[^/]+/, '').split('?')[0]
+  if (!res.ok) throw new Error(`HTTP ${res.status} für ${short}${res.status === 403 ? ' (Bot-Schutz?)' : ''}`)
   try {
     return JSON.parse(body)
   } catch {
-    throw new Error(`Keine JSON-Antwort von ${url.replace(POE2SCOUT_BASE, '')} (${body.slice(0, 40).replace(/\s+/g, ' ')}…)`)
+    throw new Error(`Keine JSON-Antwort von ${short} (${body.slice(0, 40).replace(/\s+/g, ' ')}…)`)
   }
 }
 
@@ -141,12 +177,26 @@ export function setPriceFetcher(f: Fetcher): void {
 }
 const defaultFetcher: Fetcher = (url) => fetcherImpl(url)
 
-export async function fetchLeagues(fetcher: Fetcher = defaultFetcher): Promise<Poe2ScoutLeague[]> {
-  const data = (await fetcher(`${POE2SCOUT_BASE}/leagues`)) as unknown
-  if (!Array.isArray(data)) return []
-  return data
+function parseLeagues(data: unknown): Poe2ScoutLeague[] {
+  const list = Array.isArray(data) ? data : ((data as { items?: unknown[] } | null)?.items ?? [])
+  return camel<unknown[]>(list)
     .map((l) => (typeof l === 'string' ? { value: l } : (l as Poe2ScoutLeague)))
     .filter((l) => typeof l?.value === 'string')
+}
+
+/** Tries the API hosts in order and returns the first one that answers with leagues. */
+export async function fetchLeagues(fetcher: Fetcher = defaultFetcher): Promise<{ leagues: Poe2ScoutLeague[]; endpoints: ScoutEndpoints }> {
+  let lastError: unknown
+  for (const endpoints of ENDPOINTS) {
+    try {
+      const leagues = parseLeagues(await fetcher(endpoints.leagues()))
+      if (leagues.length) return { leagues, endpoints }
+      lastError = new Error(`Leere Liga-Liste von ${endpoints.base}`)
+    } catch (err) {
+      lastError = err
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError))
 }
 
 /**
@@ -154,7 +204,8 @@ export async function fetchLeagues(fetcher: Fetcher = defaultFetcher): Promise<P
  * (the API lists the active season first). Falls back to the first entry.
  */
 export function pickCurrentLeague(leagues: Poe2ScoutLeague[]): string {
-  const season = leagues.find((l) => !/^(Standard|Hardcore)$/i.test(l.value) && !/hardcore|ssf|ruthless/i.test(l.value))
+  const soft = (l: Poe2ScoutLeague): boolean => !/^(Standard|Hardcore)$/i.test(l.value) && !/hardcore|ssf|ruthless/i.test(l.value)
+  const season = leagues.find((l) => l.isCurrent && soft(l)) ?? leagues.find(soft)
   return season?.value ?? leagues[0]?.value ?? 'Standard'
 }
 
@@ -177,7 +228,7 @@ export function mergeScoutItems(items: ScoutItem[], into: Record<string, Currenc
 }
 
 export async function fetchPrices(leagueSetting: string | 'auto', fetcher: Fetcher = defaultFetcher): Promise<PriceSnapshot> {
-  const leagues = await fetchLeagues(fetcher)
+  const { leagues, endpoints } = await fetchLeagues(fetcher)
   const league = leagueSetting === 'auto' ? pickCurrentLeague(leagues) : leagueSetting
   const prices: Record<string, CurrencyPrice> = {}
 
@@ -188,8 +239,7 @@ export async function fetchPrices(leagueSetting: string | 'auto', fetcher: Fetch
     let pages = 1
     try {
       do {
-        const url = `${POE2SCOUT_BASE}/items/currency/${category}?league=${encodeURIComponent(league)}&page=${page}&perPage=100`
-        const data = (await fetcher(url)) as ScoutPage | ScoutItem[]
+        const data = camel<ScoutPage | ScoutItem[]>(await fetcher(endpoints.currencies(league, category, page)))
         const items = Array.isArray(data) ? data : (data.items ?? [])
         mergeScoutItems(items, prices)
         pages = Array.isArray(data) ? 1 : (data.pages ?? 1)
