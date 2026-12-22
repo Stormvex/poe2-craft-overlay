@@ -8,26 +8,59 @@ import { fetchLeagues, getPrices } from '@shared/prices/poe2scout'
 import { grabItemText } from './clipboard'
 import { addManualCost, advanceSession, matchesSession, startSession, type CraftSession } from '@shared/session/craftSession'
 import { loadSession, saveSession } from './sessionStore'
+import { getMarket } from './trade'
+import type { MarketData } from '@shared/prices/tradeApi'
 
 let overlay: BrowserWindow | null = null
 let tray: Tray | null = null
 let busy = false
 let session: CraftSession | null = null
+let analysisSeq = 0
 
 function setSession(next: CraftSession | null): void {
   session = next
   saveSession(next)
 }
 
-function analyzeWithSession(item: ReturnType<typeof parseItem> & object, prices: Awaited<ReturnType<typeof getPrices>>, cfg: Settings): Analysis {
-  if (session && session.status === 'active' && matchesSession(session, item)) {
-    const result = advanceSession(session, item, prices, cfg.targetProfitDivine)
+type Item = NonNullable<ReturnType<typeof parseItem>>
+type Prices = Awaited<ReturnType<typeof getPrices>>
+
+function inActiveSession(item: Item): boolean {
+  return !!session && session.status === 'active' && matchesSession(session, item)
+}
+
+function analyzeWithSession(item: Item, prices: Prices, cfg: Settings, market?: MarketData): Analysis {
+  if (inActiveSession(item)) {
+    const result = advanceSession(session as CraftSession, item, prices, cfg.targetProfitDivine, market)
     setSession(result.session)
     return result.analysis
   }
-  const result = analyze(item, prices, cfg.targetProfitDivine)
+  const result = analyze(item, prices, cfg.targetProfitDivine, market)
   if (session && session.status === 'active') result.sessionMismatch = { planTitle: session.planTitle, baseType: session.baseType }
   return result
+}
+
+/**
+ * Sends a fast heuristic analysis first and a market-calibrated one as soon as the trade site answered.
+ * Items in an active session are evaluated once (with market data) so the session log is not advanced twice.
+ */
+async function publishAnalysis(item: Item, prices: Prices, cfg: Settings): Promise<void> {
+  const seq = ++analysisSeq
+  if (!inActiveSession(item)) {
+    const quick = analyze(item, prices, cfg.targetProfitDivine)
+    if (session && session.status === 'active') quick.sessionMismatch = { planTitle: session.planTitle, baseType: session.baseType }
+    quick.marketPending = cfg.useTrade
+    send('overlay:analysis', quick)
+    if (!cfg.useTrade) return
+  }
+  try {
+    const market = await getMarket(item, prices, cfg)
+    if (seq !== analysisSeq) return // a newer hotkey press superseded this lookup
+    send('overlay:analysis', analyzeWithSession(item, prices, cfg, market))
+  } catch (err) {
+    console.error('[main] analysis failed', err)
+    send('overlay:error', String((err as Error)?.message ?? err))
+  }
 }
 
 // Never let a stray exception take the whole tray app down.
@@ -129,7 +162,8 @@ async function handleHotkey(): Promise<void> {
       return
     }
     const prices = await getPrices(cfg.league)
-    send('overlay:analysis', analyzeWithSession(item, prices, cfg))
+    // Not awaited: the market lookup may take a few seconds and must not block the next hotkey press.
+    void publishAnalysis(item, prices, cfg)
   } catch (err) {
     console.error('[main] hotkey failed', err)
     try {
@@ -187,7 +221,8 @@ ipcMain.handle('analyze:text', async (_e, text: string) => {
   const item = parseItem(text)
   if (!item) return null
   const cfg = settings()
-  return analyzeWithSession(item, await getPrices(cfg.league), cfg)
+  const prices = await getPrices(cfg.league)
+  return analyzeWithSession(item, prices, cfg, await getMarket(item, prices, cfg))
 })
 ipcMain.handle('session:get', () => session)
 ipcMain.handle('session:start', async (_e, analysis: Analysis, planId: string) => {

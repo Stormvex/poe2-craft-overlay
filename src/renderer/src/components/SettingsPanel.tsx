@@ -12,6 +12,7 @@ export function SettingsPanel({
 }): JSX.Element {
   const [leagues, setLeagues] = useState<string[]>([])
   const [hotkey, setHotkey] = useState(settings.hotkey)
+  const [sessid, setSessid] = useState(settings.poesessid ?? '')
 
   useEffect(() => {
     void window.overlay.getLeagues().then(setLeagues)
@@ -47,6 +48,19 @@ export function SettingsPanel({
           onChange={(e) => void onChange({ targetProfitDivine: Math.max(0, Number(e.target.value) || 0) })}
         />
       </label>
+      <label className="row" title="Fragt für jedes Item echte Listings auf pathofexile.com/trade2 ab (Wert jetzt + Wert des fertigen Crafts)">
+        <input type="checkbox" checked={settings.useTrade} onChange={(e) => void onChange({ useTrade: e.target.checked })} />
+        Trade-Preise (pathofexile.com) für die Bewertung nutzen
+      </label>
+      {settings.useTrade && (
+        <label title="Optional. Cookie 'POESESSID' aus dem Browser – hebt das Rate-Limit der Trade-API. Wird nur lokal gespeichert.">
+          POESESSID (optional)
+          <span className="row">
+            <input type="password" value={sessid} onChange={(e) => setSessid(e.target.value)} placeholder="leer = anonym" />
+            <button onClick={() => void onChange({ poesessid: sessid.trim() || undefined })}>Speichern</button>
+          </span>
+        </label>
+      )}
       <label>
         Deckkraft {Math.round(settings.overlayOpacity * 100)} %
         <input type="range" min={0.4} max={1} step={0.02} value={settings.overlayOpacity} onChange={(e) => void onChange({ overlayOpacity: Number(e.target.value) })} />

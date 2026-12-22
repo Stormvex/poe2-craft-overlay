@@ -101,6 +101,10 @@ export interface Analysis {
   session?: import('./session/craftSession').CraftSession
   /** Set when a session is active but the scanned item is a different one */
   sessionMismatch?: { planTitle: string; baseType: string }
+  /** Real listings from the trade site this analysis was calibrated against (if available) */
+  market?: import('./prices/tradeApi').MarketData
+  /** True while the market lookup is still running – a second analysis follows */
+  marketPending?: boolean
 }
 
 export interface Settings {
@@ -109,6 +113,10 @@ export interface Settings {
   overlayOpacity: number
   /** Minimum profit on success (in Divine Orbs) a route needs to be shown at all */
   targetProfitDivine: number
+  /** Calibrate values against real listings on pathofexile.com/trade2 */
+  useTrade: boolean
+  /** Optional POESESSID cookie – raises the trade API rate limit, never leaves the machine */
+  poesessid?: string
   /** @deprecated kept for old settings files */
   minProfitExalted?: number
 }
@@ -117,5 +125,6 @@ export const DEFAULT_SETTINGS: Settings = {
   hotkey: 'CommandOrControl+E',
   league: 'auto',
   overlayOpacity: 0.96,
-  targetProfitDivine: 1
+  targetProfitDivine: 1,
+  useTrade: true
 }

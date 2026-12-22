@@ -1,6 +1,7 @@
 import type { Analysis, CraftPlan, CraftStep, ParsedItem, ParsedMod, PriceSnapshot } from '../types'
 import { analyze } from '../planner/planner'
-import { DESIRED_STATS, currentValue, explicitMods, price, slotOf, strongMods } from '../planner/valuation'
+import { DESIRED_STATS, explicitMods, price, slotOf, strongMods } from '../planner/valuation'
+import type { MarketData } from '../prices/tradeApi'
 
 /**
  * Interactive crafting session.
@@ -172,13 +173,13 @@ export function chargesFor(action: InferredAction, lastStep?: CraftStep): { curr
   return charges
 }
 
-function entryFor(item: ParsedItem, prices: PriceSnapshot, action: InferredAction, charged: SessionEntry['charged'], added: ModSnapshot[], removed: ModSnapshot[]): SessionEntry {
+function entryFor(item: ParsedItem, prices: PriceSnapshot, valueExalted: number, action: InferredAction, charged: SessionEntry['charged'], added: ModSnapshot[], removed: ModSnapshot[]): SessionEntry {
   return {
     at: Date.now(),
     rarity: item.rarity,
     mods: explicitMods(item).map(snap),
     corrupted: item.corrupted,
-    valueExalted: currentValue(item, prices),
+    valueExalted,
     action,
     charged,
     chargedExalted: charged.reduce((s, c) => s + c.amount * price(prices, c.currency), 0),
@@ -195,8 +196,8 @@ function pickPlan(analysis: Analysis, preferredId: string): CraftPlan | undefine
 
 const fmt = (n: number): string => `${n >= 0 ? '+' : ''}${n.toFixed(0)} Ex`
 
-export function decide(session: Omit<CraftSession, 'decision' | 'status'>, item: ParsedItem, analysis: Analysis, prices: PriceSnapshot): Decision {
-  const cur = currentValue(item, prices)
+export function decide(session: Omit<CraftSession, 'decision' | 'status'>, item: ParsedItem, analysis: Analysis, _prices: PriceSnapshot): Decision {
+  const cur = analysis.currentValueExalted
   const realizedExalted = cur - session.startValueExalted - session.spentExalted
   const last = session.entries[session.entries.length - 1]
   const plan = pickPlan(analysis, session.preferredPlanId)
@@ -269,26 +270,26 @@ export function startSession(analysis: Analysis, planId: string, prices: PriceSn
     preferredPlanId: plan.id,
     planTitle: plan.title,
     goal: plan.goal,
-    startValueExalted: currentValue(item, prices),
+    startValueExalted: analysis.currentValueExalted,
     spent: {},
     spentExalted: 0,
-    entries: [entryFor(item, prices, 'none', [], [], [])],
+    entries: [entryFor(item, prices, analysis.currentValueExalted, 'none', [], [], [])],
     lastStep: plan.steps[0]
   }
   const decision = decide(base, item, analysis, prices)
   return { ...base, lastStep: decision.nextStep ?? plan.steps[0], decision, status: 'active' }
 }
 
-export function advanceSession(session: CraftSession, item: ParsedItem, prices: PriceSnapshot, targetProfitDivine: number): { session: CraftSession; analysis: Analysis } {
+export function advanceSession(session: CraftSession, item: ParsedItem, prices: PriceSnapshot, targetProfitDivine: number, market?: MarketData): { session: CraftSession; analysis: Analysis } {
   const prev = session.entries[session.entries.length - 1]
   const action = inferAction(prev, item, session.lastStep)
   const { added, removed } = diffMods(prev.mods, explicitMods(item).map(snap))
   const charged = action === 'none' || action === 'unknown' ? [] : chargesFor(action, session.lastStep)
-  const entry = entryFor(item, prices, action, charged, added, removed)
+  const analysis = analyze(item, prices, targetProfitDivine, market)
+  const entry = entryFor(item, prices, analysis.currentValueExalted, action, charged, added, removed)
 
   const spent = { ...session.spent }
   for (const c of charged) spent[c.currency] = (spent[c.currency] ?? 0) + c.amount
-  const analysis = analyze(item, prices, targetProfitDivine)
   const base: Omit<CraftSession, 'decision' | 'status'> = {
     ...session,
     // Rare/Normal items show the pure base type; magic names embed it – keep the cleanest one.

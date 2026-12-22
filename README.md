@@ -14,7 +14,8 @@ Funktioniert wie PoE Overlay / Awakened PoE Trade: der Hotkey sendet `Ctrl+Alt+C
   - Rare: offene Affixe slammen (Sinistral/Dextral-Omen für die bessere Seite, Variante mit Perfect Exalted), **Whittling-Loop** (Omen of Whittling + Annul + Exalt, bis der Slot einen T1–T3-Mod hat), Erasure-Chaos, Fracturing + Chaos-Loop, Divine für Max-Rolls, **Rekombinator** (starke Prefixe/Suffixe + Partner-Item)
   - Unique / Corrupted / Mirrored: Verkaufen bzw. geschützt korrumpieren (Omen of Corruption)
 - Live-Preise von [poe2scout.com](https://poe2scout.com) – Liga wird automatisch auf die **aktuelle Season** gesetzt (umschaltbar), 15-min-Cache, Offline-Fallback-Tabelle
-- Einstellungen: Hotkey, Liga, **Zielprofit (Divine)**, Deckkraft
+- **Echte Item-Preise von pathofexile.com/trade2**: pro Item werden zwei Suchen gestellt – „vergleichbar jetzt“ (gleiche Base, die eigenen Keeper-Mods) und „fertig gecraftet“ (Ziel-Archetyp des Slots, z. B. Leben + Ele-Res gesamt + Movement Speed, bei Waffen pDPS). Darauf werden Wert jetzt, Wert bei Erfolg und Profit kalibriert; Links öffnen die Suche im Browser
+- Einstellungen: Hotkey, Liga, **Zielprofit (Divine)**, Trade-Preise an/aus, optional POESESSID, Deckkraft
 - Item-Text kann auch manuell ins Overlay eingefügt werden
 
 ## Interaktive Craft-Session
@@ -50,13 +51,25 @@ Der Hotkey ist ein [Electron-Accelerator](https://www.electronjs.org/docs/latest
 ## Tests
 
 ```bash
-npm test          # vitest: Parser, Planer, Preis-Client
+npm test          # vitest: Parser, Planer, Preis-Client, Trade-API, Session
 npm run typecheck
 ```
 
 ## Hinweise zur Bewertung
 
-Die Wertschätzung ist eine **Heuristik**, bewusst auf den High-End-Markt zugeschnitten:
+### Marktpreise (Trade-Site)
+
+Wenn „Trade-Preise nutzen“ aktiv ist (Standard), fragt das Overlay nach dem schnellen heuristischen Ergebnis die offizielle Trade-API ab und aktualisiert die Anzeige:
+
+- **Vergleichbar jetzt**: Listings derselben Base mit den Keeper-Mods des Items (≥ 90 % der gerollten Werte) → realer Ist-Wert.
+- **Fertig gecraftet**: Listings derselben Base, die den Ziel-Archetyp des Slots erreichen (Rüstung: Leben + Ele-Res gesamt [+ Movement Speed], Schmuck: Leben + Res + Rarity, Waffen: pDPS-Schwelle, Caster: Skill-Level + Zauberschaden) → realer Wert bei Erfolg. Die gesamte Wertkurve wird darauf skaliert (gedeckelt bei 3× dieses Preises).
+- Der Preis ist bewusst **konservativ**: Es zählt das drittgünstigste Listing (die zwei günstigsten sind meist Price-Fixing), bei wenigen Listings der Median. Die Anzahl der Online-Listings zeigt die Liquidität.
+- Die Abfrage läuft gedrosselt (anonymes Limit: 5 Suchen / 10 s) und ist pro Item 10 min gecacht; die Stat-Liste der Trade-API wird 24 h lokal gehalten. Eine optionale **POESESSID** (Browser-Cookie) hebt das Limit – sie wird nur lokal in `settings.json` gespeichert.
+- Schlägt die Abfrage fehl (offline, 403, Rate-Limit), bleibt das Overlay bei der Heuristik und zeigt den Grund an.
+
+### Heuristik (Fallback)
+
+Ohne Marktdaten ist die Wertschätzung eine **Heuristik**, bewusst auf den High-End-Markt zugeschnitten:
 
 - Jeder Mod bekommt einen Score (Gewichtung × Tier, Bonus für slot-typische Verkaufs-Mods). Der Item-Score wird ins Verhältnis zum **Slot-Optimum** (3 beste Prefixe + 3 beste Suffixe, alle T1) gesetzt.
 - Die Wertkurve ist sehr steil und an den **Divine-Preis** gekoppelt: ein perfektes Item liegt beim Slot-Anker (Waffe ≈ 40 div, Schmuck ≈ 25 div, Rüstung ≈ 15 div, skaliert mit ilvl/Expert-Base), ein 4-Mod-Rare mit mittleren Tiers nur bei wenigen Exalted – so wie der Markt Rares tatsächlich bepreist.
@@ -68,9 +81,9 @@ Für Rares ist die Advanced-Beschreibung (Ctrl+Alt+C) Pflicht – ohne Tier-Info
 ## Projektstruktur
 
 ```
-src/main        Electron-Hauptprozess (Hotkey, Clipboard, Overlay, Settings)
+src/main        Electron-Hauptprozess (Hotkey, Clipboard, Overlay, Settings, Trade-API-Client mit Rate-Limit)
 src/preload     IPC-Bridge
 src/renderer    React-UI
-src/shared      Parser, Planer, Craft-Session, Preis-Client (plattformunabhängig, getestet)
+src/shared      Parser, Planer, Craft-Session, Preis-Clients (poe2scout, trade2-Queries) – plattformunabhängig, getestet
 tests           vitest
 ```

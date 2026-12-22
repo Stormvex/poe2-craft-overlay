@@ -510,3 +510,38 @@ button.primary {
   color: var(--warn);
   font-size: 11px;
 }
+
+/* ---- market (trade site) ---- */
+.market {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 6px 0 2px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+}
+.market:empty {
+  display: none;
+}
+.market-ok {
+  border-left: 2px solid #6fcf97;
+}
+.market-line {
+  display: grid;
+  grid-template-columns: 1fr auto auto auto;
+  gap: 8px;
+  align-items: baseline;
+}
+.market-line .value-sm {
+  font-weight: 600;
+}
+.market-line a {
+  color: inherit;
+  opacity: 0.7;
+  text-decoration: none;
+}
+.market-line a:hover {
+  opacity: 1;
+}

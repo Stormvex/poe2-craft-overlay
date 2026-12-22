@@ -1,9 +1,9 @@
 import type { Analysis, CraftPlan, CraftStep, ParsedItem, ParsedMod, PriceSnapshot } from '../types'
+import type { MarketData, MarketQuote } from '../prices/tradeApi'
 import { statLabel } from '../parser/statCatalog'
 import {
   DESIRED_STATS,
   currentScore,
-  currentValue,
   expectedDesiredModScore,
   expectedRandomModScore,
   explicitMods,
@@ -35,6 +35,44 @@ interface Ctx {
   prices: PriceSnapshot
   /** Minimum profit on success in Exalted */
   target: number
+  /** Value of the item as it is (market price when available, heuristic otherwise) */
+  cur: number
+  /** Value of the perfect item on this base */
+  potential: number
+  /** Converts a mod score into Exalted, calibrated against the market when possible */
+  val: (score: number) => number
+  /** Confidence bonus from market calibration (0 without market data) */
+  marketConfidence: number
+  market?: MarketData
+}
+
+const usable = (q?: MarketQuote): q is MarketQuote => !!q && q.total > 0 && q.exalted > 0
+
+/**
+ * Builds the valuation context. When the trade site returned listings for the slot's target archetype,
+ * the whole score→Exalted curve is scaled so that the "finished" item is worth what such items actually
+ * list for; the current value is taken from listings with the item's own mods when available.
+ */
+export function makeCtx(item: ParsedItem, prices: PriceSnapshot, target: number, market?: MarketData): Ctx {
+  const heuristic = (score: number): number => scoreToExalted(score, item, prices)
+  let k = 1
+  let cap = Infinity
+  let marketConfidence = 0
+  if (usable(market?.success)) {
+    // The target archetype corresponds to roughly five desirable ~T2 mods; items above that threshold
+    // sell for more, but the market curve flattens – cap at 3× the cheapest comparable listing.
+    const goalScore = 5 * expectedDesiredModScore(item, 0.8) * 1.1
+    const h = heuristic(goalScore)
+    const m = market!.success!.exalted
+    if (h > 0) k = Math.max(0.05, Math.min(50, m / h))
+    cap = 3 * m
+    marketConfidence = market!.success!.total >= 5 ? 0.3 : 0.15
+  }
+  const val = (score: number): number => Math.min(cap, heuristic(score) * k)
+  const cur = usable(market?.current) ? market!.current!.exalted : item.rarity === 'Unique' ? 0 : val(currentScore(item))
+  const potential =
+    item.rarity === 'Unique' || item.corrupted || item.mirrored ? cur : Math.max(cur, Math.min(cap, potentialValue(item, prices) * k))
+  return { item, prices, target, cur, potential, val, marketConfidence, market }
 }
 
 interface BuildOpts {
@@ -73,11 +111,10 @@ class PlanBuilder {
   }
 
   build(opts: BuildOpts): CraftPlan {
-    const { item, prices } = this.ctx
-    const cur = currentValue(item, prices)
+    const { cur, val } = this.ctx
     const totalCostExalted = this.steps.reduce((s, st) => s + st.expectedExalted, 0)
-    const successValue = opts.successValue ?? scoreToExalted(opts.successScore ?? 0, item, prices)
-    const failValue = opts.failValue ?? (opts.failScore !== undefined ? scoreToExalted(opts.failScore, item, prices) : cur * 0.5)
+    const successValue = opts.successValue ?? val(opts.successScore ?? 0)
+    const failValue = opts.failValue ?? (opts.failScore !== undefined ? val(opts.failScore) : cur * 0.5)
     const p = clamp01(opts.successChance)
     const ev = p * successValue + (1 - p) * failValue
     const warnings = [...(opts.warnings ?? [])]
@@ -96,7 +133,7 @@ class PlanBuilder {
       successValueExalted: successValue,
       successChance: p,
       profitOnSuccessExalted: successValue - totalCostExalted - cur,
-      confidence: opts.confidence,
+      confidence: Math.min(0.95, opts.confidence + (opts.id === 'sell' ? 0 : this.ctx.marketConfidence)),
       warnings
     }
   }
@@ -149,17 +186,16 @@ const WHITTLE_CYCLE: Cost[] = [
 
 // ---------------------------------------------------------------- entry
 
-export function buildPlans(item: ParsedItem, prices: PriceSnapshot, targetProfitDivine = 1): CraftPlan[] {
-  return analyze(item, prices, targetProfitDivine).plans
+export function buildPlans(item: ParsedItem, prices: PriceSnapshot, targetProfitDivine = 1, market?: MarketData): CraftPlan[] {
+  return analyze(item, prices, targetProfitDivine, market).plans
 }
 
-export function analyze(item: ParsedItem, prices: PriceSnapshot, targetProfitDivine = 1): Analysis {
+export function analyze(item: ParsedItem, prices: PriceSnapshot, targetProfitDivine = 1, market?: MarketData): Analysis {
   const div = prices.divineInExalted > 0 ? prices.divineInExalted : 150
   const target = Math.max(0, targetProfitDivine) * div
-  const ctx: Ctx = { item, prices, target }
-  const cur = currentValue(item, prices)
-  const potential = potentialValue(item, prices)
-  const base = { item, prices, currentValueExalted: cur, potentialValueExalted: potential, targetProfitExalted: target }
+  const ctx = makeCtx(item, prices, target, market)
+  const { cur, potential } = ctx
+  const base: Omit<Analysis, 'plans'> = { item, prices, currentValueExalted: cur, potentialValueExalted: potential, targetProfitExalted: target, market }
 
   if (item.mirrored) {
     const verdict = 'Gespiegelte Items können nicht verändert werden.'
@@ -197,6 +233,8 @@ export function analyze(item: ParsedItem, prices: PriceSnapshot, targetProfitDiv
 
 function explainNoRoute(ctx: Ctx, candidates: CraftPlan[]): string {
   const { item, prices, target } = ctx
+  if (usable(ctx.market?.success) && ctx.potential - ctx.cur < target)
+    return `Fertige ${item.baseType} (${ctx.market!.success!.label.replace(/^Ziel: /, '')}) listen aktuell ab ~${Math.round(ctx.market!.success!.exalted)} ex – der Zugewinn bleibt unter deinem Ziel von ${targetTxtOf(ctx)}.`
   const div = prices.divineInExalted || 150
   const targetTxt = `${(target / div).toFixed(1)} div`
   if (slotOf(item) === 'other') return 'Für diese Item-Klasse gibt es keine Multi-Divine-Craftroute.'
@@ -208,16 +246,21 @@ function explainNoRoute(ctx: Ctx, candidates: CraftPlan[]): string {
     return `Zu wenige T1/T2-Mods als Fundament (${strongMods(item).length}). Jede Route wäre hier eine Lotterie weit unter ${targetTxt} Erwartung.`
   if (item.rarity === 'Magic' && candidates.length === 0)
     return 'Die vorhandenen magischen Mods sind nicht verkaufsrelevant – lieber eine frische Base nehmen.'
-  if (potentialValue(item, prices) - currentValue(item, prices) < target)
+  if (ctx.potential - ctx.cur < target)
     return `Selbst perfekt gecraftet läge der Zugewinn unter deinem Ziel von ${targetTxt}.`
   if (candidates.length) return `Alle Routen bleiben bei Erfolg unter ${targetTxt} Profit – Kosten (Omens/Essenzen) fressen den Zugewinn.`
   return `Keine Route erreicht dein Ziel von ${targetTxt}.`
 }
 
+function targetTxtOf(ctx: Ctx): string {
+  const div = ctx.prices.divineInExalted || 150
+  return `${(ctx.target / div).toFixed(1)} div`
+}
+
 // ---------------------------------------------------------------- generic plans
 
 function sellAsIs(ctx: Ctx, reason?: string): CraftPlan {
-  const value = currentValue(ctx.item, ctx.prices)
+  const value = ctx.cur
   return new PlanBuilder(ctx)
     .step('Nicht craften', reason ?? 'Kein Craft mit ausreichendem Upside. Item verkaufen oder als Base für Rekombination aufheben.')
     .build({
@@ -278,7 +321,7 @@ function essenceRoutes(ctx: Ctx): CraftPlan[] {
   const slot = slotOf(item)
   const mods = explicitMods(item)
   const ess = preferredEssence(item)
-  const potential = potentialValue(item, prices)
+  const potential = ctx.potential
 
   // A magic item whose existing mods are not sellable is a bad start – no route.
   if (item.rarity === 'Magic' && mods.some((m) => !DESIRED_STATS[slot].includes(m.stat))) return []
@@ -396,7 +439,7 @@ function rareRoutes(ctx: Ctx): CraftPlan[] {
   const strong = strongMods(item)
   const weak = mods.filter((m) => !strong.includes(m))
   const routes: CraftPlan[] = []
-  const cur = currentValue(item, prices)
+  const cur = ctx.cur
   const baseScore = currentScore(item)
   const strongScore = strong.reduce((s, m) => s + modScore(m, slot), 0)
 
@@ -609,7 +652,7 @@ function rareRoutes(ctx: Ctx): CraftPlan[] {
     const ownSidePlural = goodSide === 'prefix' ? 'Prefixe' : 'Suffixe'
     const partnerMods = 3
     const partnerScore = partnerMods * expectedDesiredModScore(item, 0.85)
-    const partnerCost = Math.max(30, scoreToExalted(partnerScore, item, prices) * 0.8)
+    const partnerCost = Math.max(30, ctx.val(partnerScore) * 0.8)
     const wanted = ours.length + partnerMods
     const chance = Math.max(0.08, 0.3 - 0.05 * (wanted - 4))
     const b = new PlanBuilder(ctx)

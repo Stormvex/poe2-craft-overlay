@@ -1,12 +1,30 @@
 import type { Analysis } from '@shared/types'
+import type { MarketQuote } from '@shared/prices/tradeApi'
 import { statLabel } from '@shared/parser/statCatalog'
 import { fmtEx } from '../format'
 
+function MarketLine({ title, quote, prices }: { title: string; quote: MarketQuote; prices: Analysis['prices'] }): JSX.Element {
+  const liquid = quote.total >= 10 ? 'good' : quote.total >= 3 ? '' : 'warn'
+  return (
+    <div className="market-line" title={`${quote.label}
+Günstigste Listings (Ex): ${quote.sample.map((v) => Math.round(v)).join(', ') || '–'}`}>
+      <span className="muted">{title}</span>
+      <span className="value-sm">{quote.total > 0 ? fmtEx(quote.exalted, prices) : 'keine Listings'}</span>
+      <span className={`muted ${liquid}`}>{quote.total > 0 ? `${quote.total >= 100 ? '100+' : quote.total} online` : ''}</span>
+      <a href={quote.url} target="_blank" rel="noreferrer" title="Suche auf pathofexile.com/trade2 öffnen">
+        ↗
+      </a>
+    </div>
+  )
+}
+
 export function ItemHeader({ analysis }: { analysis: Analysis }): JSX.Element {
-  const { item, prices, currentValueExalted, potentialValueExalted, targetProfitExalted, verdict } = analysis
+  const { item, prices, currentValueExalted, potentialValueExalted, targetProfitExalted, verdict, market, marketPending } = analysis
   const rarityClass = `rarity-${item.rarity.toLowerCase()}`
   const upside = potentialValueExalted - currentValueExalted
   const hasPotential = upside >= targetProfitExalted
+  const calibrated = !!market && !market.error && !!(market.success && market.success.total > 0)
+  const curFromMarket = !!market?.current && market.current.total > 0
   return (
     <section className={`item ${rarityClass}`}>
       <div className="item-title">
@@ -15,9 +33,9 @@ export function ItemHeader({ analysis }: { analysis: Analysis }): JSX.Element {
           {item.baseType !== item.name && <div className="item-base">{item.baseType}</div>}
         </div>
         <div className="item-value">
-          <div className="muted">Wert jetzt (geschätzt)</div>
+          <div className="muted">Wert jetzt {curFromMarket ? '(Trade)' : '(geschätzt)'}</div>
           <div className="value">{fmtEx(currentValueExalted, prices)}</div>
-          <div className="muted" title="Heuristischer Wert, wenn alle Affixe Top-Mods (T1) wären">
+          <div className="muted" title={calibrated ? 'Auf echte Trade-Listings des Ziel-Archetyps kalibriert' : 'Heuristischer Wert, wenn alle Affixe Top-Mods (T1) wären'}>
             Potenzial: <span className={hasPotential ? 'good' : 'warn'}>{fmtEx(potentialValueExalted, prices)}</span>
           </div>
         </div>
@@ -29,6 +47,13 @@ export function ItemHeader({ analysis }: { analysis: Analysis }): JSX.Element {
         {item.sockets > 0 && <span>{item.sockets} Sockel</span>}
         {item.corrupted && <span className="bad">Korrumpiert</span>}
         {!item.advanced && item.rarity !== 'Normal' && <span className="warn" title="Ctrl+Alt+C im Spiel liefert Prefix/Suffix und Tier">ohne Tier-Infos</span>}
+      </div>
+      <div className={`market ${calibrated ? 'market-ok' : ''}`}>
+        {marketPending && !market && <span className="muted">⏳ Trade-Listings werden geladen …</span>}
+        {market?.error && <span className="warn">Trade-Preise nicht verfügbar: {market.error}</span>}
+        {market && !market.error && !market.success && !market.current && <span className="muted">Kein Trade-Vergleich für diesen Slot.</span>}
+        {market?.current && <MarketLine title="Vergleichbar jetzt" quote={market.current} prices={prices} />}
+        {market?.success && <MarketLine title="Fertig gecraftet" quote={market.success} prices={prices} />}
       </div>
       {verdict && <div className="verdict">{verdict}</div>}
       {item.mods.length > 0 && (
