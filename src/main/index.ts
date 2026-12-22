@@ -6,10 +6,29 @@ import { parseItem } from '@shared/parser/itemParser'
 import { analyze } from '@shared/planner/planner'
 import { fetchLeagues, getPrices } from '@shared/prices/poe2scout'
 import { grabItemText } from './clipboard'
+import { addManualCost, advanceSession, matchesSession, startSession, type CraftSession } from '@shared/session/craftSession'
+import { loadSession, saveSession } from './sessionStore'
 
 let overlay: BrowserWindow | null = null
 let tray: Tray | null = null
 let busy = false
+let session: CraftSession | null = null
+
+function setSession(next: CraftSession | null): void {
+  session = next
+  saveSession(next)
+}
+
+function analyzeWithSession(item: ReturnType<typeof parseItem> & object, prices: Awaited<ReturnType<typeof getPrices>>, cfg: Settings): Analysis {
+  if (session && session.status === 'active' && matchesSession(session, item)) {
+    const result = advanceSession(session, item, prices, cfg.targetProfitDivine)
+    setSession(result.session)
+    return result.analysis
+  }
+  const result = analyze(item, prices, cfg.targetProfitDivine)
+  if (session && session.status === 'active') result.sessionMismatch = { planTitle: session.planTitle, baseType: session.baseType }
+  return result
+}
 
 // Never let a stray exception take the whole tray app down.
 process.on('uncaughtException', (err) => console.error('[main] uncaughtException', err))
@@ -110,8 +129,7 @@ async function handleHotkey(): Promise<void> {
       return
     }
     const prices = await getPrices(cfg.league)
-    const result: Analysis = analyze(item, prices, cfg.targetProfitDivine)
-    send('overlay:analysis', result)
+    send('overlay:analysis', analyzeWithSession(item, prices, cfg))
   } catch (err) {
     console.error('[main] hotkey failed', err)
     try {
@@ -168,13 +186,32 @@ ipcMain.handle('leagues:get', async () => {
 ipcMain.handle('analyze:text', async (_e, text: string) => {
   const item = parseItem(text)
   if (!item) return null
-  return analyze(item, await getPrices(settings().league), settings().targetProfitDivine)
+  const cfg = settings()
+  return analyzeWithSession(item, await getPrices(cfg.league), cfg)
+})
+ipcMain.handle('session:get', () => session)
+ipcMain.handle('session:start', async (_e, analysis: Analysis, planId: string) => {
+  const prices = await getPrices(settings().league)
+  setSession(startSession(analysis, planId, prices))
+  return session
+})
+ipcMain.handle('session:stop', () => {
+  if (session) setSession({ ...session, status: 'closed' })
+  const closed = session
+  setSession(null)
+  return closed
+})
+ipcMain.handle('session:addCost', async (_e, currency: string, amount: number) => {
+  if (!session) return null
+  setSession(addManualCost(session, currency, amount, await getPrices(settings().league)))
+  return session
 })
 ipcMain.on('overlay:hide', () => {
   if (overlay && !overlay.isDestroyed()) overlay.hide()
 })
 
 app.whenReady().then(() => {
+  session = loadSession()
   ensureOverlay()
   createTray()
   if (!registerHotkey()) console.error(`Hotkey ${settings().hotkey} konnte nicht registriert werden.`)

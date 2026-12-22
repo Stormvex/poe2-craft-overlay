@@ -17,6 +17,21 @@ Funktioniert wie PoE Overlay / Awakened PoE Trade: der Hotkey sendet `Ctrl+Alt+C
 - Einstellungen: Hotkey, Liga, **Zielprofit (Divine)**, Deckkraft
 - Item-Text kann auch manuell ins Overlay eingefügt werden
 
+## Interaktive Craft-Session
+
+Crafting ist nach jedem Schritt eine neue Entscheidung. Deshalb begleitet das Tool den Craft live:
+
+1. Item scannen, Route wählen → **„Session starten“**.
+2. Empfohlene Currency im Spiel anwenden, erneut den Hotkey drücken.
+3. Das Tool vergleicht den neuen Zustand mit dem alten, erkennt die benutzte Currency (Transmute/Aug/Regal/Essenz/Exalt/Chaos/Annul/Divine/Vaal/Fracture inkl. empfohlener Omens), verbucht die Kosten und plant **vom neuen Zustand aus** neu:
+   - **WEITER** – nächster konkreter Schritt mit Kosten
+   - **ACHTUNG** – Slam daneben, aber Korrektur (z. B. Whittling) hat noch positiven EV
+   - **STOPP** – ab hier negativer Erwartungswert → verkaufen (Sunk Cost zählt nicht)
+   - **FERTIG / GEBRICKT**
+4. KPIs: investierte Currency, aktueller Wert, Bilanz, EV fürs Weitermachen, Verlauf aller Schritte. Nicht erkennbare Kosten (Omens ohne Empfehlung) lassen sich manuell nachbuchen.
+
+Die Session wird lokal gespeichert und überlebt Neustarts. Wird ein anderes Item gescannt, bleibt die Session erhalten und das Overlay weist darauf hin.
+
 ## Installation / Start
 
 Voraussetzung: **Node.js 18 oder neuer** (empfohlen 20 LTS). Mit älterem Node bricht Vite mit `crypto.getRandomValues is not a function` ab.
@@ -56,6 +71,6 @@ Für Rares ist die Advanced-Beschreibung (Ctrl+Alt+C) Pflicht – ohne Tier-Info
 src/main        Electron-Hauptprozess (Hotkey, Clipboard, Overlay, Settings)
 src/preload     IPC-Bridge
 src/renderer    React-UI
-src/shared      Parser, Planer, Preis-Client (plattformunabhängig, getestet)
+src/shared      Parser, Planer, Craft-Session, Preis-Client (plattformunabhängig, getestet)
 tests           vitest
 ```

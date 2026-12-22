@@ -97,6 +97,10 @@ export interface Analysis {
   targetProfitExalted: number
   /** Why no high-value route exists (when plans only contain "sell") */
   verdict?: string
+  /** Active crafting session this item belongs to, if any */
+  session?: import('./session/craftSession').CraftSession
+  /** Set when a session is active but the scanned item is a different one */
+  sessionMismatch?: { planTitle: string; baseType: string }
 }
 
 export interface Settings {

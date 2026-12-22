@@ -379,3 +379,134 @@ kbd {
   border-top: 1px solid var(--border);
   background: var(--panel);
 }
+
+/* ---- craft session */
+button.primary {
+  background: var(--gold);
+  color: #1a1408;
+  font-weight: 600;
+  margin: 6px 0;
+}
+.small {
+  font-size: 11px;
+}
+.session {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--gold);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+.session.verdict-continue {
+  border-left-color: var(--good);
+}
+.session.verdict-off-plan {
+  border-left-color: var(--warn);
+}
+.session.verdict-stop-sell,
+.session.verdict-bricked {
+  border-left-color: var(--bad);
+}
+.session.verdict-finished {
+  border-left-color: var(--gold);
+}
+.session-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.verdict {
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #2b2419;
+}
+.verdict-continue .verdict {
+  color: var(--good);
+}
+.verdict-off-plan .verdict {
+  color: var(--warn);
+}
+.verdict-stop-sell .verdict,
+.verdict-bricked .verdict {
+  color: var(--bad);
+}
+.verdict-finished .verdict {
+  color: var(--gold);
+}
+.session-title {
+  flex: 1;
+  font-weight: 600;
+}
+.session-reason {
+  margin: 6px 0;
+}
+.session-kpis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.session-kpis strong {
+  color: var(--text);
+}
+.session-last {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #1c1710;
+  font-size: 12px;
+}
+.session-last.hit,
+.session-log li.hit {
+  border-left: 3px solid var(--good);
+}
+.session-last.miss,
+.session-log li.miss {
+  border-left: 3px solid var(--bad);
+}
+.session-next {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px dashed var(--gold);
+  border-radius: 4px;
+}
+.session-tools {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.session-tools select {
+  flex: 1;
+}
+.session-log {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  font-size: 11px;
+}
+.session-log li {
+  display: grid;
+  grid-template-columns: 130px 1fr 60px;
+  gap: 6px;
+  padding: 2px 6px;
+}
+.session-log .session-sum {
+  display: block;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.session-mismatch {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--warn);
+  border-radius: 4px;
+  color: var(--warn);
+  font-size: 11px;
+}

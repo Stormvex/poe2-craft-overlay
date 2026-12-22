@@ -3,6 +3,7 @@ import type { Analysis, Settings } from '@shared/types'
 import { ItemHeader } from './components/ItemHeader'
 import { PlanList } from './components/PlanList'
 import { SettingsPanel } from './components/SettingsPanel'
+import { SessionPanel } from './components/SessionPanel'
 
 type State =
   | { kind: 'idle' }
@@ -32,6 +33,22 @@ export default function App(): JSX.Element {
       window.removeEventListener('keydown', onKey)
     }
   }, [])
+
+  const startSession = async (planId: string): Promise<void> => {
+    if (state.kind !== 'result') return
+    const session = await window.overlay.startSession(state.analysis, planId)
+    setState({ kind: 'result', analysis: { ...state.analysis, session, sessionMismatch: undefined } })
+  }
+
+  const stopSession = async (): Promise<void> => {
+    await window.overlay.stopSession()
+    if (state.kind === 'result') setState({ kind: 'result', analysis: { ...state.analysis, session: undefined, sessionMismatch: undefined } })
+  }
+
+  const addCost = async (currency: string, amount: number): Promise<void> => {
+    const session = await window.overlay.addSessionCost(currency, amount)
+    if (state.kind === 'result' && session) setState({ kind: 'result', analysis: { ...state.analysis, session } })
+  }
 
   const analyzePaste = async (): Promise<void> => {
     if (!paste.trim()) return
@@ -81,8 +98,15 @@ export default function App(): JSX.Element {
         )}
         {state.kind === 'result' && (
           <>
+            {state.analysis.sessionMismatch && (
+              <div className="session-mismatch">
+                Aktive Session: „{state.analysis.sessionMismatch.planTitle}“ auf {state.analysis.sessionMismatch.baseType} – dieses Item gehört nicht dazu.
+                <button onClick={() => void stopSession()}>Session beenden</button>
+              </div>
+            )}
+            {state.analysis.session && <SessionPanel session={state.analysis.session} analysis={state.analysis} onStop={() => void stopSession()} onAddCost={(c, n) => void addCost(c, n)} />}
             <ItemHeader analysis={state.analysis} />
-            <PlanList analysis={state.analysis} />
+            {!(state.analysis.session && state.analysis.session.status === 'active') && <PlanList analysis={state.analysis} onStartSession={(id) => void startSession(id)} />}
           </>
         )}
       </main>

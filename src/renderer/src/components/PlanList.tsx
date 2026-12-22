@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { Analysis, CraftPlan } from '@shared/types'
 import { fmtAmount, fmtEx, fmtPct } from '../format'
 
-export function PlanList({ analysis }: { analysis: Analysis }): JSX.Element {
+export function PlanList({ analysis, onStartSession }: { analysis: Analysis; onStartSession?: (planId: string) => void }): JSX.Element {
   const [open, setOpen] = useState(0)
   const { plans, prices, targetProfitExalted } = analysis
   const craftable = plans.filter((p) => p.id !== 'sell')
@@ -14,7 +14,7 @@ export function PlanList({ analysis }: { analysis: Analysis }): JSX.Element {
           : `Keine Route mit ≥ ${fmtEx(targetProfitExalted, prices)} Profit bei Erfolg`}
       </div>
       {plans.map((plan, i) => (
-        <PlanCard key={plan.id} plan={plan} prices={prices} expanded={open === i} best={i === 0 && plan.id !== 'sell'} onToggle={() => setOpen(open === i ? -1 : i)} />
+        <PlanCard key={plan.id} plan={plan} prices={prices} expanded={open === i} best={i === 0 && plan.id !== 'sell'} onToggle={() => setOpen(open === i ? -1 : i)} onStart={onStartSession} />
       ))}
     </section>
   )
@@ -25,13 +25,15 @@ function PlanCard({
   prices,
   expanded,
   best,
-  onToggle
+  onToggle,
+  onStart
 }: {
   plan: CraftPlan
   prices: Analysis['prices']
   expanded: boolean
   best: boolean
   onToggle: () => void
+  onStart?: (planId: string) => void
 }): JSX.Element {
   const isSell = plan.id === 'sell'
   const evClass = plan.profitExalted > 0 ? 'good' : plan.profitExalted < 0 ? 'bad' : ''
@@ -62,6 +64,11 @@ function PlanCard({
       {expanded && (
         <div className="plan-body">
           <p className="muted">{plan.summary}</p>
+          {!isSell && onStart && (
+            <button className="primary" onClick={() => onStart(plan.id)}>
+              ▶ Session starten – Schritt für Schritt begleiten
+            </button>
+          )}
           {!isSell && (
             <p className="plan-kpis">
               <span>
