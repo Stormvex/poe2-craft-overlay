@@ -29,6 +29,8 @@ export interface ParsedItem {
   unidentified: boolean
   /** True when the text came from the advanced description (Ctrl+Alt+C) */
   advanced: boolean
+  /** True when every explicit mod was identified in the game data (side + tier known even without Ctrl+Alt+C) */
+  resolved?: boolean
   mods: ParsedMod[]
   prefixes: ParsedMod[]
   suffixes: ParsedMod[]
@@ -105,6 +107,8 @@ export interface Analysis {
   market?: import('./prices/tradeApi').MarketData
   /** True while the market lookup is still running – a second analysis follows */
   marketPending?: boolean
+  /** Exact mod pool of the base (game data): what can still roll on each side */
+  pool?: import('./planner/modpool').PoolSummary
 }
 
 export interface Settings {

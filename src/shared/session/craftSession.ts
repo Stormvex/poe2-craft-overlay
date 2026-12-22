@@ -2,6 +2,7 @@ import type { Analysis, CraftPlan, CraftStep, ParsedItem, ParsedMod, PriceSnapsh
 import { analyze } from '../planner/planner'
 import { DESIRED_STATS, explicitMods, price, slotOf, strongMods } from '../planner/valuation'
 import type { MarketData } from '../prices/tradeApi'
+import { resolveItem } from '../planner/modpool'
 
 /**
  * Interactive crafting session.
@@ -280,7 +281,8 @@ export function startSession(analysis: Analysis, planId: string, prices: PriceSn
   return { ...base, lastStep: decision.nextStep ?? plan.steps[0], decision, status: 'active' }
 }
 
-export function advanceSession(session: CraftSession, item: ParsedItem, prices: PriceSnapshot, targetProfitDivine: number, market?: MarketData): { session: CraftSession; analysis: Analysis } {
+export function advanceSession(session: CraftSession, rawItem: ParsedItem, prices: PriceSnapshot, targetProfitDivine: number, market?: MarketData): { session: CraftSession; analysis: Analysis } {
+  const item = resolveItem(rawItem).item
   const prev = session.entries[session.entries.length - 1]
   const action = inferAction(prev, item, session.lastStep)
   const { added, removed } = diffMods(prev.mods, explicitMods(item).map(snap))

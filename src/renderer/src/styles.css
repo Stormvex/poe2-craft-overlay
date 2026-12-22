@@ -545,3 +545,54 @@ button.primary {
 .market-line a:hover {
   opacity: 1;
 }
+
+/* ---- mod pool (game data) ---- */
+.pool {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+}
+.pool-toggle {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0 0 4px;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.pool-head {
+  display: grid;
+  grid-template-columns: 50px 1fr auto;
+  gap: 8px;
+  padding: 2px 0;
+}
+.pool-list {
+  list-style: none;
+  margin: 2px 0 6px;
+  padding: 0 0 0 4px;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+}
+.pool-list li {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  gap: 6px;
+  align-items: baseline;
+  padding: 1px 4px;
+  font-size: 11px;
+}
+.pool-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pool-chance {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}

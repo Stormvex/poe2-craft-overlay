@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Analysis, Settings } from '@shared/types'
 import { ItemHeader } from './components/ItemHeader'
+import { PoolPanel } from './components/PoolPanel'
 import { PlanList } from './components/PlanList'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SessionPanel } from './components/SessionPanel'
@@ -106,6 +107,7 @@ export default function App(): JSX.Element {
             )}
             {state.analysis.session && <SessionPanel session={state.analysis.session} analysis={state.analysis} onStop={() => void stopSession()} onAddCost={(c, n) => void addCost(c, n)} />}
             <ItemHeader analysis={state.analysis} />
+            {state.analysis.pool && <PoolPanel pool={state.analysis.pool} />}
             {!(state.analysis.session && state.analysis.session.status === 'active') && <PlanList analysis={state.analysis} onStartSession={(id) => void startSession(id)} />}
           </>
         )}

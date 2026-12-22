@@ -1,5 +1,6 @@
 import type { Analysis, CraftPlan, CraftStep, ParsedItem, ParsedMod, PriceSnapshot } from '../types'
 import type { MarketData, MarketQuote } from '../prices/tradeApi'
+import { poolForItem, resolveItem, summarize } from './modpool'
 import { statLabel } from '../parser/statCatalog'
 import {
   DESIRED_STATS,
@@ -11,7 +12,7 @@ import {
   modScore,
   openAffixes,
   pDesired,
-  pHighTier,
+  pGood,
   potentialValue,
   preferredEssence,
   price,
@@ -175,7 +176,12 @@ function omenLabel(side: Side, kind: string): string {
 
 /** Probability that a fresh mod is desirable *and* at most T3 (good enough to keep on a high-end item). */
 function pKeeper(item: ParsedItem, side: Side): number {
-  return pDesired(item, side) * Math.min(0.75, pHighTier(item.itemLevel) * 2)
+  return pGood(item, side, 3)
+}
+
+/** True when strong and weak mods can be told apart (advanced text or every mod identified in the game data). */
+function tiersKnown(item: ParsedItem): boolean {
+  return item.advanced || !!item.resolved
 }
 
 const WHITTLE_CYCLE: Cost[] = [
@@ -190,12 +196,21 @@ export function buildPlans(item: ParsedItem, prices: PriceSnapshot, targetProfit
   return analyze(item, prices, targetProfitDivine, market).plans
 }
 
-export function analyze(item: ParsedItem, prices: PriceSnapshot, targetProfitDivine = 1, market?: MarketData): Analysis {
+export function analyze(rawItem: ParsedItem, prices: PriceSnapshot, targetProfitDivine = 1, market?: MarketData): Analysis {
   const div = prices.divineInExalted > 0 ? prices.divineInExalted : 150
   const target = Math.max(0, targetProfitDivine) * div
+  const { item, pool } = resolveItem(rawItem)
   const ctx = makeCtx(item, prices, target, market)
   const { cur, potential } = ctx
-  const base: Omit<Analysis, 'plans'> = { item, prices, currentValueExalted: cur, potentialValueExalted: potential, targetProfitExalted: target, market }
+  const base: Omit<Analysis, 'plans'> = {
+    item,
+    prices,
+    currentValueExalted: cur,
+    potentialValueExalted: potential,
+    targetProfitExalted: target,
+    market,
+    pool: pool && slotOf(item) !== 'other' ? summarize(item, pool, DESIRED_STATS[slotOf(item)]) : undefined
+  }
 
   if (item.mirrored) {
     const verdict = 'Gespiegelte Items können nicht verändert werden.'
@@ -239,9 +254,11 @@ function explainNoRoute(ctx: Ctx, candidates: CraftPlan[]): string {
   const targetTxt = `${(target / div).toFixed(1)} div`
   if (slotOf(item) === 'other') return 'Für diese Item-Klasse gibt es keine Multi-Divine-Craftroute.'
   if (!isHighEndBase(item))
-    return `Base nicht high-end (ilvl ${item.itemLevel}, ${item.baseType}). Für ≥ ${targetTxt} Profit brauchst du ilvl 79+ und Expert-Bases (Schmuck: ilvl 79+).`
-  if (item.rarity === 'Rare' && !item.advanced)
-    return 'Ohne Tier-Infos keine seriöse Bewertung – im Spiel Ctrl+Alt+C nutzen (Advanced-Beschreibung) und erneut prüfen.'
+    return `Base nicht high-end (ilvl ${item.itemLevel}, ${item.baseType}). Für ≥ ${targetTxt} Profit brauchst du ilvl 79+ und eine Endgame-Base (Drop-Level 65+, z. B. Utzaal Cuirass, Vaal Greaves; Schmuck: ilvl 79+).`
+  if (item.rarity === 'Rare' && !tiersKnown(item))
+    return poolForItem(item)
+      ? 'Nicht alle Mods konnten den Spieldaten zugeordnet werden – im Spiel Ctrl+Alt+C nutzen (Advanced-Beschreibung) und erneut prüfen.'
+      : 'Base nicht in den Spieldaten und keine Tier-Infos – im Spiel Ctrl+Alt+C nutzen (Advanced-Beschreibung) und erneut prüfen.'
   if (item.rarity === 'Rare' && strongMods(item).length < 2)
     return `Zu wenige T1/T2-Mods als Fundament (${strongMods(item).length}). Jede Route wäre hier eine Lotterie weit unter ${targetTxt} Erwartung.`
   if (item.rarity === 'Magic' && candidates.length === 0)
@@ -431,7 +448,7 @@ function essenceRoutes(ctx: Ctx): CraftPlan[] {
 
 function rareRoutes(ctx: Ctx): CraftPlan[] {
   const { item, prices, target } = ctx
-  if (!item.advanced) return [] // without tiers we cannot tell strong from weak – verdict explains
+  if (!tiersKnown(item)) return [] // without tiers we cannot tell strong from weak – verdict explains
 
   const slot = slotOf(item)
   const open = openAffixes(item)

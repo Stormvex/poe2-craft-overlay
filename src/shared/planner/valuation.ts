@@ -1,5 +1,6 @@
 import type { ParsedItem, ParsedMod, PriceSnapshot } from '../types'
 import { STAT_RULES, statWeight } from '../parser/statCatalog'
+import { chance, chanceAny, eligible, poolForItem, type PoolMod } from './modpool'
 
 export type Slot = 'weapon' | 'armour' | 'jewellery' | 'other'
 
@@ -62,12 +63,43 @@ export function poolFor(slot: Slot, kind: 'prefix' | 'suffix'): typeof STAT_RULE
 }
 
 /**
- * Probability that a fresh mod on the given side is one of the slot's sellable stats that the item
- * does not already carry (mods cannot roll twice). Heuristic for the PoE2 mod pool.
+ * Probability that a fresh mod on the given side is a sellable stat for the slot with tier ≤ maxTier.
+ * Exact when the base is in the game data (uniform weights, level gate, group exclusion); otherwise a
+ * heuristic over the stat catalogue.
  */
-export function pDesired(item: ParsedItem, side: 'prefix' | 'suffix' | 'any' = 'any'): number {
+export function pGood(item: ParsedItem, side: 'prefix' | 'suffix' | 'any' = 'any', maxTier = 99): number {
   const slot = slotOf(item)
   if (slot === 'other') return 0.1
+  const desired = DESIRED_STATS[slot]
+  const pool = poolForItem(item)
+  if (pool) {
+    const pred = (m: PoolMod): boolean => desired.includes(m.stat) && m.tier <= maxTier
+    if (side === 'any') {
+      const open = openAffixes(item)
+      const op = open.known ? open.prefixes : 1
+      const os = open.known ? open.suffixes : 1
+      return chanceAny(item, pool, op, os, pred)
+    }
+    return chance(eligible(item, pool, side), pred)
+  }
+  const base = pDesiredHeuristic(item, side)
+  if (maxTier >= 99) return base
+  if (maxTier <= 2) return base * pHighTier(item.itemLevel)
+  return base * Math.min(0.75, pHighTier(item.itemLevel) * 2)
+}
+
+/** Probability that a fresh mod is a sellable stat (any tier). */
+export function pDesired(item: ParsedItem, side: 'prefix' | 'suffix' | 'any' = 'any'): number {
+  return pGood(item, side, 99)
+}
+
+/** Probability that a fresh mod is both desirable and T1/T2 – a "real" hit for multi-divine items. */
+export function pGreatHit(item: ParsedItem, side: 'prefix' | 'suffix' | 'any' = 'any'): number {
+  return pGood(item, side, 2)
+}
+
+function pDesiredHeuristic(item: ParsedItem, side: 'prefix' | 'suffix' | 'any'): number {
+  const slot = slotOf(item)
   const mods = explicitMods(item)
   const present = new Set(mods.map((m) => m.stat))
   const resPresent = mods.filter((m) => m.stat === 'resistance').length
@@ -92,11 +124,6 @@ export function pDesired(item: ParsedItem, side: 'prefix' | 'suffix' | 'any' = '
   }
   const r = rulesFor(side)
   return Math.min(0.6, r.desired / r.total)
-}
-
-/** Probability that a fresh mod is both desirable and T1/T2 – a "real" hit for multi-divine items. */
-export function pGreatHit(item: ParsedItem, side: 'prefix' | 'suffix' | 'any' = 'any'): number {
-  return pDesired(item, side) * pHighTier(item.itemLevel)
 }
 
 export function modScore(mod: ParsedMod, slot: Slot): number {
@@ -146,7 +173,9 @@ export function baseMultiplier(item: ParsedItem): number {
   else if (item.itemLevel >= 75) m *= 0.8
   else if (item.itemLevel >= 65) m *= 0.5
   else m *= 0.25
-  if (/Expert/i.test(item.baseType)) m *= 1.2
+  const pool = poolForItem(item)
+  if (pool && slot !== 'jewellery') m *= pool.base.dropLevel >= 70 ? 1.2 : pool.base.dropLevel >= 65 ? 1 : pool.base.dropLevel >= 50 ? 0.7 : 0.5
+  else if (/Expert/i.test(item.baseType)) m *= 1.2
   else if (/Advanced/i.test(item.baseType)) m *= 0.8
   else if (slot !== 'jewellery') m *= 0.6
   if (slot === 'weapon' && item.quality >= 20) m *= 1.1
@@ -155,12 +184,17 @@ export function baseMultiplier(item: ParsedItem): number {
   return m
 }
 
-/** True for bases on which a multi-divine item is realistically possible. */
+/**
+ * True for bases on which a multi-divine item is realistically possible: ilvl 79+ (top tiers unlocked)
+ * and an endgame base (drop level 65+ in the game data; "Expert" naming as fallback for unknown bases).
+ */
 export function isHighEndBase(item: ParsedItem): boolean {
   const slot = slotOf(item)
   if (slot === 'other') return false
   if (item.itemLevel < 79) return false
   if (slot === 'jewellery') return true
+  const pool = poolForItem(item)
+  if (pool) return pool.base.dropLevel >= 65
   return /Expert/i.test(item.baseType)
 }
 

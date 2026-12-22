@@ -46,7 +46,8 @@ export function ItemHeader({ analysis }: { analysis: Analysis }): JSX.Element {
         {item.quality > 0 && <span>Q{item.quality}</span>}
         {item.sockets > 0 && <span>{item.sockets} Sockel</span>}
         {item.corrupted && <span className="bad">Korrumpiert</span>}
-        {!item.advanced && item.rarity !== 'Normal' && <span className="warn" title="Ctrl+Alt+C im Spiel liefert Prefix/Suffix und Tier">ohne Tier-Infos</span>}
+        {!item.advanced && item.rarity !== 'Normal' && item.resolved && <span className="good" title="Prefix/Suffix und Tier aus der Mod-Datenbank abgeleitet">Tiers aus Datenbank</span>}
+        {!item.advanced && item.rarity !== 'Normal' && !item.resolved && <span className="warn" title="Ctrl+Alt+C im Spiel liefert Prefix/Suffix und Tier">ohne Tier-Infos</span>}
       </div>
       <div className={`market ${calibrated ? 'market-ok' : ''}`}>
         {marketPending && !market && <span className="muted">⏳ Trade-Listings werden geladen …</span>}

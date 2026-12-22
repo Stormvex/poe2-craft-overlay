@@ -57,3 +57,19 @@ Str: 72
 --------
 Item Level: 81
 `
+
+/** Plain Ctrl+C copy of a 1.0 endgame body armour – no tier markup, tiers must come from the mod database. */
+export const SIMPLE_CUIRASS = `Item Class: Body Armours
+Rarity: Rare
+Dread Shell
+Utzaal Cuirass
+--------
+Armour: 900
+--------
+Item Level: 82
+--------
++210 to maximum Life
++260 to Armour
++43% to Fire Resistance
++37% to Cold Resistance
+`
